@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { basename, resolve } from "node:path";
 import { makeReport, normalizeRows, parseMeeting, parseTime, resultCount } from "../scripts/workday/parse.mjs";
-import { collect, optionsFromArgs } from "../scripts/workday/export.mjs";
+import { collect, defaultOutputPath, ExportError, locatorInWorkday, optionsFromArgs, selectPrompt } from "../scripts/workday/export.mjs";
 import { advanceResults } from "../scripts/workday/dom.mjs";
 import { catalogSchema } from "../dist/services/validation.js";
 
@@ -77,6 +78,94 @@ test("CLI validates requested scope and never accepts password arguments", () =>
   assert.throws(() => optionsFromArgs(["--term", options.term, "--campus", "UBC-V", "--limit", "0"]));
   assert.throws(() => optionsFromArgs(["--password", "not-a-real-secret"]));
   assert.equal(optionsFromArgs(["--help"]).help, true);
+});
+
+test("CLI defaults to automatic term discovery and reserves --output for explicit terms", () => {
+  const campusArgs = ["--campus", "UBC-V"];
+  for (const termArgs of [[], ["--term", "auto"], ["--term", "  AUTO  "]]) {
+    const parsed = optionsFromArgs([...campusArgs, ...termArgs]);
+    assert.equal(parsed.autoTerms, true);
+    assert.equal(parsed.term, undefined);
+    assert.equal(parsed.output, undefined);
+    assert.throws(() => optionsFromArgs([...campusArgs, ...termArgs, "--output", "one.json"]),
+      { constructor: ExportError, message: /--output/ });
+  }
+  assert.throws(() => optionsFromArgs([]), ExportError);
+  assert.throws(() => optionsFromArgs([...campusArgs, "--term", "  "]), ExportError);
+  assert.throws(() => optionsFromArgs([...campusArgs, "--term", `${options.term} (UBC-V)`]), ExportError);
+});
+
+test("explicit terms preserve default filenames and custom output paths", () => {
+  const args = ["--campus", "UBC-V", "--term", ` ${options.term} `];
+  const parsed = optionsFromArgs(args);
+  assert.equal(parsed.autoTerms, false);
+  assert.equal(parsed.term, options.term);
+  assert.equal(parsed.usesDefaultOutput, true);
+  assert.match(basename(parsed.output), /^UBC-V-2026-27-Winter-Term-1-\d+\.json$/);
+  assert.equal(defaultOutputPath("UBC-V", options.term, 123), resolve("data/workday-exports/UBC-V-2026-27-Winter-Term-1-123.json"));
+
+  const custom = optionsFromArgs([...args, "--output", "custom.json"]);
+  assert.equal(custom.usesDefaultOutput, false);
+  assert.equal(custom.output, resolve("custom.json"));
+});
+
+function mockSelection(selectedCount, { label = "Undergraduate", displayedName = label } = {}) {
+  const events = [];
+  let clicks = 0;
+  const locators = {
+    textbox: {
+      fill: async label => events.push(label),
+      press: async key => events.push(key),
+    },
+    option: {
+      count: async () => {
+        const count = selectedCount(clicks);
+        events.push(count);
+        return count;
+      },
+      innerText: async () => displayedName,
+    },
+    menuitemcheckbox: {
+      count: async () => 1,
+      isVisible: async () => true,
+      getAttribute: async () => "false",
+      click: async () => { clicks++; events.push("click"); },
+    },
+  };
+  return { frame: { getByRole(role, { name }) {
+    if (role === "textbox") assert.equal(typeof name, "string");
+    else assert.match(displayedName, name);
+    return locators[role];
+  } }, events };
+}
+
+test("prompt selection waits for the pill to render after one checkbox click", async () => {
+  let pollsAfterClick = 0;
+  const label = "2026-27 Winter Term 2 (UBC-V)";
+  const displayedName = `${label} 2027-01-11 - 2027-04-14`;
+  const { frame, events } = mockSelection(clicks => clicks && ++pollsAfterClick >= 3 ? 1 : 0, { label, displayedName });
+  assert.equal(await selectPrompt(frame, "Start Date within", label), displayedName);
+  assert.deepEqual(events, [label, "Enter", 0, "click", 0, 0, 1, "Escape", 1]);
+});
+
+test("prompt selection reports a missing or ambiguous pill count", async t => {
+  const ambiguous = mockSelection(() => 2);
+  await assert.rejects(selectPrompt(ambiguous.frame, "Academic Level", "Undergraduate"),
+    { constructor: ExportError, message: /当前匹配 2 项/ });
+  assert.deepEqual(ambiguous.events, ["Undergraduate", "Enter", 2, "Escape", 2]);
+
+  let now = 0;
+  t.mock.method(Date, "now", () => { now += 15000; return now; });
+  const missing = mockSelection(() => 0);
+  await assert.rejects(selectPrompt(missing.frame, "Academic Level", "Undergraduate"),
+    { constructor: ExportError, message: /当前匹配 0 项/ });
+  assert.deepEqual(missing.events, ["Undergraduate", "Enter", 0, "click", "Escape", 0]);
+});
+
+test("Workday locator timeouts identify the stage", async () => {
+  const page = { isClosed: () => false, frames: () => [] };
+  await assert.rejects(locatorInWorkday(page, () => {}, 0, "Find Course Sections 弹窗"),
+    { constructor: ExportError, message: "等待【Find Course Sections 弹窗】超时。请确认登录、MFA 和网络连接正常。" });
 });
 
 test("collector detects exact completion and writes an incomplete checkpoint when limited", async () => {
