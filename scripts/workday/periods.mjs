@@ -1,96 +1,90 @@
-const CATEGORIES = ["Current Periods", "Future Periods"];
+const CATEGORIES = [
+  { name: "Current Periods", yearLimit: Infinity },
+  { name: "Future Periods", yearLimit: 2 },
+];
 const FIELD = { name: "Start Date within", exact: true };
-const POPUP = ':is([role="menu"], [role="listbox"]):visible:not(:is([role="menu"], [role="listbox"]) *)';
+const MENU = ':is([role="menu"], [role="listbox"], [role="tree"], [data-automation-id="promptMenu"])';
+const POPUP = `${MENU}:visible:not(${MENU} *, [aria-hidden="true"], [aria-hidden="true"] *)`;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export class PeriodDiscoveryError extends Error {}
 
-/** Entries come from the Current and Future prompt categories, in display order. */
 export function extractCampusTerms(entries, campus) {
-  const terms = new Set();
+  const targets = new Map();
   for (const entry of entries) {
     const match = /^(.+?)\s*\((UBC-[VO])\)/.exec(entry.replace(/\s+/g, " ").trim());
-    if (match?.[2] === campus && match[1].trim()) terms.add(match[1].trim());
+    if (!match || (campus !== "all" && campus !== match[2])) continue;
+    const target = { campus: match[2], term: match[1].trim() };
+    const key = `${target.campus}::${target.term}`;
+    if (!targets.has(key)) targets.set(key, target);
   }
-  return [...terms];
+  return [...targets.values()];
 }
 
-/** Read the rendered menu, including options in named or inline groups. */
-export function readPeriodMenu(menu, { category, opened, advance }) {
-  const options = '[role="option"], [role^="menuitem"]';
-  const headings = '[role="heading"], h1, h2, h3, h4, h5, h6';
-  const groups = '[role="group"], [role="menu"], [role="listbox"]';
-  const periodGroup = /^(.+?\bPeriods)(?:$|\s*[,:(])/i;
-  const normalize = text => (text ?? "").replace(/\s+/g, " ").trim();
-  const name = node => normalize(node.getAttribute("aria-label") ||
-    node.getAttribute("aria-labelledby")?.split(/\s+/).map(id => node.ownerDocument.getElementById(id)?.textContent).join(" ") ||
-    node.textContent);
-  const categoryName = label => periodGroup.exec(label)?.[1] ?? label;
-  const groupName = node => {
-    if (node.hasAttribute("aria-label") || node.hasAttribute("aria-labelledby")) return categoryName(name(node));
-    const heading = node.querySelector(`:scope > :is(${headings})`);
-    return heading ? categoryName(name(heading)) : "";
-  };
-  const visible = node => node.getClientRects().length > 0 && !node.closest('[aria-hidden="true"]');
-
-  let inlineGroup = "";
-  let hasGroup = false;
-  let otherGroupVisible = false;
-  const rows = [];
-  for (const node of menu.querySelectorAll(`${groups}, ${headings}, ${options}`)) {
-    if (!visible(node)) continue;
-    if (node.matches(groups)) {
-      const label = groupName(node);
-      if (label === category) hasGroup = true;
-      if (periodGroup.test(label) && label !== category) otherGroupVisible = true;
-      continue;
-    }
-    if (node.matches(headings)) {
-      if (!node.closest(options) && node.closest(groups) === menu) {
-        inlineGroup = categoryName(name(node));
-        if (inlineGroup === category) hasGroup = true;
-        if (periodGroup.test(inlineGroup) && inlineGroup !== category) otherGroupVisible = true;
-      }
-      continue;
-    }
-    if (node.parentElement.closest(options)) continue;
-    const label = name(node);
-    if (periodGroup.test(label)) {
-      const heading = categoryName(label);
-      if (heading !== category) otherGroupVisible = true;
-      if (node.getAttribute("aria-expanded") === "true") {
-        inlineGroup = heading;
-        if (heading === category) hasGroup = true;
-      }
-      continue;
-    }
-    let scope = "";
-    for (let group = node.closest(groups); group && group !== menu; group = group.parentElement.closest(groups)) {
-      scope = groupName(group);
-      if (scope) break;
-    }
-    scope ||= inlineGroup;
-    const entry = [normalize(node.textContent), label, normalize(node.getAttribute("title"))]
-      .find(value => /\(UBC-[VO]\)/.test(value));
-    if (entry) rows.push({ node, scope, entry });
+/** Read the Academic Year branches or the checkbox leaves in the current menu. */
+export function readPeriodMenu(menu, { kind, scroll, stopAfter, seen = [] }) {
+  const options = [
+    '[role^="menuitem"]', '[role="option"]', '[role="checkbox"]', '[role="treeitem"]', '[role="button"]',
+    'button', 'label', '[data-automation-id="promptOption"]', '[data-automation-id="promptLeafNode"]',
+  ].join(", ");
+  const checkable = '[role="menuitemcheckbox"], [role="checkbox"], input[type="checkbox"], [aria-checked]';
+  const yearName = /^(\d{4}-\d{2}\s+UBC-[VO]\s+Academic Year)(?:$|\s*[>›»❯,])/;
+  const termName = /^.+?\s*\(UBC-[VO]\)/;
+  const rows = new Set();
+  let firstOption;
+  for (const node of menu.querySelectorAll(options)) {
+    if (!node.getClientRects().length || node.closest('[aria-hidden="true"]')) continue;
+    const isCheckable = node.closest(checkable) || node.querySelector(checkable);
+    const labels = [node.textContent, node.getAttribute("aria-label"), node.getAttribute("title")]
+      .filter(Boolean).map(text => text.replace(/\s+/g, " ").trim());
+    if (labels.some(text => /^(?:[←‹❮<]|Back(?: to |, ))/i.test(text))) continue;
+    const label = kind === "years"
+      ? labels.map(text => yearName.exec(text)?.[1]).find(Boolean)
+      : isCheckable && labels.find(text => termName.test(text));
+    if (!label) continue;
+    rows.add(label);
+    firstOption ??= node;
   }
 
-  const scoped = rows.filter(({ scope }) => scope === category || (!scope && opened && !hasGroup && !otherGroupVisible));
-  const empty = /\b(?:0 item\(s\)|no (?:items|options|results)\b)/i.test(menu.innerText);
-  let scrolled = false;
-  if (advance && scoped.length) {
-    for (let node = scoped[0].node.parentElement; node; node = node.parentElement) {
-      if (node.scrollHeight > node.clientHeight && /(auto|scroll)/.test(getComputedStyle(node).overflowY)) {
+  const entries = [...rows];
+  const atLimit = stopAfter !== undefined && new Set([...seen, ...entries]).size >= stopAfter;
+  let moved = false;
+  if (scroll === "reset" || (scroll === "advance" && !atLimit)) {
+    for (let node = firstOption?.parentElement ?? menu; node; node = node.parentElement) {
+      if (node.scrollHeight > node.clientHeight && /(auto|scroll)/.test(node.ownerDocument.defaultView.getComputedStyle(node).overflowY)) {
         const previous = node.scrollTop;
-        node.scrollTop += Math.max(1, Math.floor(node.clientHeight * 0.75));
-        scrolled = node.scrollTop !== previous;
-        if (scrolled) node.dispatchEvent(new Event("scroll"));
+        node.scrollTop = scroll === "reset" ? 0 : previous + Math.max(1, Math.floor(node.clientHeight * 0.75));
+        moved = node.scrollTop !== previous;
+        if (moved) node.dispatchEvent(new Event("scroll"));
         break;
       }
       if (node === menu) break;
     }
   }
-  return { entries: scoped.map(({ entry }) => entry), hasGroup, empty, scrolled };
+  const text = menu.innerText.trim();
+  return {
+    entries, moved,
+    empty: /^\s*(?:0 item\(s\)|no (?:items|options|results)(?: to display| available| found)?\.?)\s*$/im.test(text),
+    header: text.split(/\r?\n/, 1)[0].replace(/^(?:[←‹❮<]\s*|Back(?: to |, ))/i, "").trim(),
+  };
+}
+
+function branchControl(popup, label) {
+  const name = new RegExp(`^${escape(label)}(?:\\s*[>›»❯])?(?:,.*)?$`);
+  return popup.getByText(name)
+    .or(popup.getByRole("menuitem", { name }))
+    .or(popup.getByRole("option", { name }))
+    .or(popup.getByRole("button", { name })).first();
+}
+
+function backControl(popup, year) {
+  const label = escape(year);
+  const backName = new RegExp(`^(?:[←‹❮<]\\s*|Back(?: to |, ))${label}$`, "i");
+  return popup.getByText(backName)
+    .or(popup.getByRole("button", { name: backName }))
+    .or(popup.getByRole("button", { name: year, exact: true }))
+    .or(popup.getByRole("button", { name: "Back", exact: true })).first();
 }
 
 async function openPeriodPrompt(form, input, popup) {
@@ -103,52 +97,99 @@ async function openPeriodPrompt(form, input, popup) {
 }
 
 async function closePeriodPrompt(input, popup) {
-  // Escape can return from the category to the root before closing the menu.
-  for (let depth = 0; depth < 2 && await popup.isVisible(); depth++) {
+  for (let depth = 0; depth < 3 && await popup.isVisible(); depth++) {
     await input.press("Escape", { timeout: 5000 });
   }
   await popup.waitFor({ state: "hidden", timeout: 5000 });
 }
 
-async function readCategory(popup, category) {
-  const control = popup.getByText(category, { exact: true })
-    .or(popup.getByRole("menuitem", { name: category, exact: true }))
-    .or(popup.getByRole("option", { name: category, exact: true })).first();
+async function openCategory(form, input, popup, category) {
+  try {
+    await openPeriodPrompt(form, input, popup);
+    await branchControl(popup, category).click({ timeout: 5000 });
+  } catch {
+    throw new PeriodDiscoveryError(`无法打开 Start Date within 的 ${category}。`);
+  }
+}
+
+async function collectPeriodEntries(popup, kind, heading, limit = Infinity) {
   const entries = new Set();
-  let opened = false;
-  let settling = false;
+  const read = settings => popup.evaluate(readPeriodMenu, { kind, ...settings }, { timeout: 5000 });
   const deadline = Date.now() + 15000;
+  let stableSince;
+  let reset = false;
   while (Date.now() < deadline) {
-    const view = await popup.evaluate(readPeriodMenu, { category, opened, advance: true }, { timeout: 5000 });
-    if (view.entries.length) {
-      const before = entries.size;
-      for (const entry of view.entries) entries.add(entry);
-      if (!view.scrolled && settling && entries.size === before) return [...entries];
-      settling = !view.scrolled;
-    } else if ((opened || view.hasGroup) && view.empty) {
-      return [...entries];
-    } else if (!opened && await control.isVisible()) {
-      await control.click({ timeout: 5000 });
-      opened = true;
+    const view = await read({
+      scroll: reset ? "advance" : "reset",
+      stopAfter: Number.isFinite(limit) ? limit : undefined,
+      seen: Number.isFinite(limit) ? [...entries] : undefined,
+    });
+    if (!reset && view.moved) {
+      reset = true;
+      await pause(150);
+      continue;
     }
+    const before = entries.size;
+    for (const entry of view.entries) {
+      entries.add(entry);
+      if (entries.size >= limit) return [...entries];
+    }
+    if (view.empty) return [...entries];
+    if (view.moved || entries.size !== before || (!entries.size && view.header !== heading)) {
+      stableSince = undefined;
+    } else {
+      stableSince ??= Date.now();
+      if (Date.now() - stableSince >= (entries.size ? 450 : 1200)) return [...entries];
+    }
+    if (view.entries.length || view.header === heading) reset = true;
     await pause(150);
   }
-  throw new PeriodDiscoveryError(`无法读取 Start Date within 的 ${category} 学期选项。`);
+  const message = `无法读取 Start Date within 的 ${heading} 选项。`;
+  if (kind === "years" && !entries.size) throw new PeriodDiscoveryError(message);
+  throw new Error(message);
+}
+
+async function openAcademicYear(popup, year) {
+  const control = branchControl(popup, year);
+  if (!await control.isVisible()) {
+    const read = scroll => popup.evaluate(readPeriodMenu, { kind: "years", scroll }, { timeout: 5000 });
+    const deadline = Date.now() + 15000;
+    let reset = false;
+    while (Date.now() < deadline && !await control.isVisible()) {
+      const { entries, moved } = await read(reset ? "advance" : "reset");
+      if (reset && entries.length && !moved) break;
+      if (moved || entries.length) reset = true;
+      await pause(150);
+    }
+  }
+  await control.click({ timeout: 5000 });
 }
 
 export async function discoverCurrentAndFutureTerms(form, campus) {
   const input = form.frame.getByRole("textbox", FIELD);
   const popup = form.frame.locator(POPUP).last();
   const entries = [];
-  for (const category of CATEGORIES) {
+  for (const { name, yearLimit } of CATEGORIES) {
     try {
-      await openPeriodPrompt(form, input, popup);
-      entries.push(...await readCategory(popup, category));
+      await openCategory(form, input, popup, name);
+      const years = await collectPeriodEntries(popup, "years", name, yearLimit);
+      const matchingYears = years.filter(year => campus === "all" || year.includes(campus));
+      for (const [index, year] of matchingYears.entries()) {
+        await openAcademicYear(popup, year);
+        entries.push(...await collectPeriodEntries(popup, "terms", year));
+        if (index === matchingYears.length - 1) break;
+        const back = backControl(popup, year);
+        const returned = await back.isVisible() && await back.click({ timeout: 5000 }).then(() => true, () => false);
+        if (!returned) {
+          await closePeriodPrompt(input, popup);
+          await openCategory(form, input, popup, name);
+        }
+      }
     } finally {
       await closePeriodPrompt(input, popup);
     }
   }
-  const terms = extractCampusTerms(entries, campus);
-  if (!terms.length) throw new PeriodDiscoveryError(`在 Current Periods 和 Future Periods 中未找到 ${campus} 的学期。`);
-  return terms;
+  const targets = extractCampusTerms(entries, campus);
+  if (!targets.length) throw new PeriodDiscoveryError(`在 Current Periods 和 Future Periods 中未找到 ${campus} 的学期。`);
+  return targets;
 }

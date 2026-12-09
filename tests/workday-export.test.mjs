@@ -95,6 +95,18 @@ test("CLI defaults to automatic term discovery and reserves --output for explici
   assert.throws(() => optionsFromArgs([...campusArgs, "--term", `${options.term} (UBC-V)`]), ExportError);
 });
 
+test("the all-campus scope is available only in automatic term mode", () => {
+  const args = ["--campus", "all"];
+  for (const termArgs of [[], ["--term", "auto"]]) {
+    const parsed = optionsFromArgs([...args, ...termArgs]);
+    assert.equal(parsed.campus, "all");
+    assert.equal(parsed.autoTerms, true);
+    assert.equal(parsed.output, undefined);
+  }
+  assert.throws(() => optionsFromArgs([...args, "--term", options.term]),
+    { constructor: ExportError, message: /--campus 必须是 UBC-V 或 UBC-O/ });
+});
+
 test("explicit terms preserve default filenames and custom output paths", () => {
   const args = ["--campus", "UBC-V", "--term", ` ${options.term} `];
   const parsed = optionsFromArgs(args);

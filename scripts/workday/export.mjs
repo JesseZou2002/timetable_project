@@ -38,11 +38,14 @@ export function optionsFromArgs(args) {
     help: { type: "boolean", default: false },
   } });
   if (values.help) return { help: true };
-  if (!["UBC-V", "UBC-O"].includes(values.campus)) throw new ExportError("请指定 --campus UBC-V 或 UBC-O。");
+  if (!["UBC-V", "UBC-O", "all"].includes(values.campus)) throw new ExportError("请指定 --campus UBC-V、UBC-O 或 all。");
   const term = values.term.trim();
   if (!term) throw new ExportError("--term 不能为空。");
   if (/\(UBC-[VO]\)/.test(term)) throw new ExportError("--term 只填学期名称；校区通过 --campus 指定。");
   const autoTerms = term.toLowerCase() === "auto";
+  if (!autoTerms && values.campus === "all") {
+    throw new ExportError("显式指定单个 --term 时，--campus 必须是 UBC-V 或 UBC-O。");
+  }
   if (autoTerms && values.output !== undefined) {
     throw new ExportError("自动多学期模式下不支持 --output；请省略 --output 使用默认按学期命名路径，或显式指定单个 --term。");
   }
@@ -300,13 +303,14 @@ async function exportTerm(page, entry, options) {
 
 async function exportCurrentAndFutureTerms(page, entry, options) {
   const form = await openForm(page, entry);
-  const terms = await discoverCurrentAndFutureTerms(form, options.campus);
-  console.log(`已发现 ${terms.length} 个目标学期（Current + Future）：${terms.join("、")}`);
+  const targets = await discoverCurrentAndFutureTerms(form, options.campus);
+  console.log(`已发现 ${targets.length} 个校区与学期组合（Current + Future）：${targets.map(({ campus, term }) => `${term} (${campus})`).join("、")}`);
 
   const summary = [];
-  for (const term of terms) {
-    const termOptions = { ...options, term, usesDefaultOutput: true, output: defaultOutputPath(options.campus, term) };
-    console.log(`开始导出：${term}`);
+  for (const { campus, term } of targets) {
+    const termOptions = { ...options, campus, term, usesDefaultOutput: true, output: defaultOutputPath(campus, term) };
+    const label = `${term} (${campus})`;
+    console.log(`开始导出：${label}`);
     let outcome;
     try {
       const termEntry = await findCourseSectionsEntry(page);
@@ -317,15 +321,15 @@ async function exportCurrentAndFutureTerms(page, entry, options) {
     }
     const { error, report, checkpointPath } = outcome;
     const status = error ? "失败" : report.complete ? "完整" : "不完整";
-    if (error) console.error(`${term}：${error.message}`);
-    else if (!report.complete) console.error(`${term}：${report.stopReason}，${report.issues.length} 项解析提示。`);
+    if (error) console.error(`${label}：${error.message}`);
+    else if (!report.complete) console.error(`${label}：${report.stopReason}，${report.issues.length} 项解析提示。`);
     const file = error ? checkpointPath ?? `计划路径 ${termOptions.output}` : termOptions.output;
-    summary.push({ term, status, captured: report?.capturedSectionCount ?? 0, expected: report?.expectedSectionCount ?? "未知", file });
+    summary.push({ label, status, captured: report?.capturedSectionCount ?? 0, expected: report?.expectedSectionCount ?? "未知", file });
   }
 
   console.log("学期导出汇总");
-  for (const { term, status, captured, expected, file } of summary) {
-    console.log(`- ${term} | ${status} | ${captured}/${expected} | ${file}`);
+  for (const { label, status, captured, expected, file } of summary) {
+    console.log(`- ${label} | ${status} | ${captured}/${expected} | ${file}`);
   }
   if (summary.some(item => item.status === "失败")) process.exitCode = 1;
   else if (summary.some(item => item.status === "不完整")) process.exitCode = 2;
@@ -338,7 +342,7 @@ export async function main(args = process.argv.slice(2)) {
     throw new ExportError("参数无效。使用 --help 查看选项；用户名和密码不能作为命令行参数传入。");
   }
   if (options.help) {
-    console.log(`用法：npm run export:workday -- --campus UBC-V\n\n--term auto|"<学期名称>"（默认 auto，导出当前及未来学期）\n--level all|Undergraduate|Graduate|"Academic Level Not Applicable"（默认 all）\n--login manual|cwl（默认 manual；cwl 优先读取本地配置，缺省字段在终端输入，仍需手动 MFA）\n--browser msedge|chrome|chromium（Windows 默认 msedge）\n--output <JSON 路径>（仅显式指定单个 --term 时可用，默认写入 data/workday-exports/）\n--limit <数量>（按加载批次停止，只用于测试；不足总数会标记不完整）\n--max-batches <数量>（默认 1000）`);
+    console.log(`用法：npm run export:workday -- --campus UBC-V\n\n--campus UBC-V|UBC-O|all（必填，all 仅用于 --term auto）\n--term auto|"<学期名称>"（默认 auto，导出当前及未来学期）\n--level all|Undergraduate|Graduate|"Academic Level Not Applicable"（默认 all）\n--login manual|cwl（默认 manual；cwl 优先读取本地配置，缺省字段在终端输入，仍需手动 MFA）\n--browser msedge|chrome|chromium（Windows 默认 msedge）\n--output <JSON 路径>（仅显式指定单个 --term 时可用，默认写入 data/workday-exports/）\n--limit <数量>（按加载批次停止，只用于测试；不足总数会标记不完整）\n--max-batches <数量>（默认 1000）`);
     return;
   }
   if (!options.autoTerms) await prepareOutput(options);

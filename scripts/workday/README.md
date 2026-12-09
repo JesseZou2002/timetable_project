@@ -24,7 +24,9 @@
 npm.cmd run export:workday -- --campus UBC-V
 ```
 
-`--term` 默认为 `auto`。完成一次登录和 MFA 后，脚本会在 `Start Date within` 中发现所选校区的 `Current Periods` 和 `Future Periods`，依次导出每个学期。每个学期独立保存为 `<campus>-<termSlug>-<timestamp>.json`。单个学期失败或不完整时，脚本会继续导出其余学期，并在最后汇总各学期的状态、采集数量和输出路径。任一学期失败时退出码为 1。只有不完整的学期且无错误时，退出码为 2。
+`--term` 默认为 `auto`。完成一次登录和 MFA 后，脚本会逐级打开 `Start Date within` 的分类和 Academic Year 菜单。`Current Periods` 会检查所有 Academic Year，`Future Periods` 按页面顺序只取前两个 Academic Year，再按校区筛选。脚本读取每个匹配 Academic Year 内的全部可勾选项，包括 Winter Session、Winter Term 1 和 Winter Term 2。
+
+自动模式支持 `--campus UBC-V`、`--campus UBC-O` 和 `--campus all`。使用 `all` 可在同一次登录中导出两个校区。脚本按校区与学期组合依次导出，每个组合独立保存为 `<campus>-<termSlug>-<timestamp>.json`。单个导出失败或不完整时，脚本会继续处理其余组合，最后汇总状态、采集数量和输出路径。任一导出失败时退出码为 1。只有不完整的导出且无错误时，退出码为 2。
 
 默认 `--login manual`：在打开的 UBC 页面自行登录及完成 MFA，脚本检测登录成功后继续。不会要求你把凭据发给别人。
 
