@@ -7,7 +7,7 @@ import { Writable } from "node:stream";
 import { access, mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { chromium } from "playwright";
+import { chromium, errors } from "playwright";
 import { readResults, advanceResults } from "./dom.mjs";
 import { makeReport, sectionKey } from "./parse.mjs";
 import { CwlLoginError, submitCwlLogin } from "./login.mjs";
@@ -20,6 +20,9 @@ const ROOT = '[data-automation-id="faceted_search_result"]';
 const WORKDAY_ORIGIN = "https://wd10.myworkday.com";
 const WORKDAY_HOME = `${WORKDAY_ORIGIN}/ubc/d/pex/home.htmld`;
 const CWL_ORIGIN = "https://authentication.ubc.ca";
+const DEFAULT_LEVELS = ["Undergraduate", "Graduate"];
+const PROMPT_POPUP = ':is([role="menu"], [role="listbox"])';
+const PROMPT_CHIP = ':is([data-automation-id="selectedItems"], [data-automation-id="selectedItem"], [data-automation-id^="selectedItem_"])';
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const promptName = label => new RegExp(`^${escape(label)}(?:,|\\s+\\(|\\s+\\d{4}-\\d{2}-\\d{2}|$)`);
@@ -28,6 +31,10 @@ export class ExportError extends Error {}
 
 export function defaultOutputPath(campus, term, now = Date.now()) {
   return resolve(`data/workday-exports/${campus}-${slugifyTerm(term)}-${now}.json`);
+}
+
+export function academicLevels(level) {
+  return level === "all" ? [...DEFAULT_LEVELS] : [level];
 }
 
 export function optionsFromArgs(args) {
@@ -49,7 +56,7 @@ export function optionsFromArgs(args) {
   if (autoTerms && values.output !== undefined) {
     throw new ExportError("自动多学期模式下不支持 --output；请省略 --output 使用默认按学期命名路径，或显式指定单个 --term。");
   }
-  if (!["all", "Undergraduate", "Graduate", "Academic Level Not Applicable"].includes(values.level)) throw new ExportError("--level 必须是 all、Undergraduate、Graduate 或 Academic Level Not Applicable。");
+  if (!["all", ...DEFAULT_LEVELS, "Academic Level Not Applicable"].includes(values.level)) throw new ExportError("--level 必须是 all、Undergraduate、Graduate 或 Academic Level Not Applicable。");
   if (!["manual", "cwl"].includes(values.login)) throw new ExportError("--login 必须是 manual 或 cwl。");
   if (!["msedge", "chrome", "chromium"].includes(values.browser)) throw new ExportError("--browser 必须是 msedge、chrome 或 chromium。");
   const positive = (value, label) => {
@@ -127,11 +134,19 @@ async function findCourseSectionsEntry(page) {
     "Find Course Sections 按钮");
 }
 
-export async function selectPrompt(frame, field, label) {
-  const input = frame.getByRole("textbox", { name: field, exact: true });
+function selectedPromptOption(scope, name) {
+  return scope.getByRole("option", { name })
+    .and(scope.locator(`:not(${PROMPT_POPUP} *), ${PROMPT_CHIP}, ${PROMPT_CHIP} *`));
+}
+
+export async function selectPrompt(frame, field, label, dialog = frame) {
+  const input = dialog.getByRole("textbox", { name: field, exact: true });
   const name = promptName(label);
-  const selected = frame.getByRole("option", { name });
-  const choice = frame.getByRole("menuitemcheckbox", { name });
+  const selected = selectedPromptOption(dialog, name);
+  const choice = frame.getByRole("menuitemcheckbox", { name })
+    .or(frame.getByRole("checkbox", { name }))
+    .or(frame.getByRole("option", { name }))
+    .and(frame.locator(`${PROMPT_POPUP} :not(${PROMPT_CHIP}, ${PROMPT_CHIP} *)`));
   await input.fill(label);
   await input.press("Enter");
   const deadline = Date.now() + 20000;
@@ -158,18 +173,37 @@ async function openForm(page, entry) {
     "Find Course Sections 弹窗");
 }
 
+export async function submitForm(form) {
+  const ok = form.locator.getByRole("button", { name: "OK", exact: true });
+  const validationError = form.locator.getByText(/^(?:\d+\s+)?Errors?\s*:/i).filter({ visible: true }).first();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!await form.locator.isVisible()) return;
+    await ok.click({ timeout: 5000 });
+    try {
+      await form.locator.waitFor({ state: "hidden", timeout: 2000 });
+      return;
+    } catch (error) {
+      if (!(error instanceof errors.TimeoutError)) throw error;
+    }
+    if (await validationError.isVisible()) {
+      throw new ExportError("Workday 的 Find Course Sections 弹窗显示验证错误（Errors:）。请检查学期和课程层级选择。");
+    }
+  }
+  if (await form.locator.isVisible()) throw new ExportError("点击 OK 3 次后，Find Course Sections 弹窗仍未关闭。");
+}
+
 async function openResults(page, entry, options) {
   const form = await openForm(page, entry);
   const label = `${options.term} (${options.campus})`;
-  const selectedText = await selectPrompt(form.frame, "Start Date within", label);
+  const selectedText = await selectPrompt(form.frame, "Start Date within", label, form.locator);
   // The selected prompt includes exact start/end dates; do not guess term bounds.
-  const selectedOption = form.frame.getByRole("option", { name: promptName(label) });
+  const selectedOption = selectedPromptOption(form.locator, promptName(label));
   const fullLabel = `${selectedText} ${await selectedOption.getAttribute("aria-label") ?? ""} ${await selectedOption.getAttribute("title") ?? ""}`;
   const dates = /(\d{4}-\d{2}-\d{2})\s*-\s*(\d{4}-\d{2}-\d{2})/.exec(fullLabel);
   if (!dates) throw new ExportError("学期选项没有可识别的起止日期，已停止，避免错误归属课程。");
-  const levels = options.level === "all" ? ["Undergraduate", "Graduate", "Academic Level Not Applicable"] : [options.level];
-  for (const level of levels) await selectPrompt(form.frame, "Academic Level", level);
-  await form.locator.getByRole("button", { name: "OK", exact: true }).click();
+  const levels = academicLevels(options.level);
+  for (const level of levels) await selectPrompt(form.frame, "Academic Level", level, form.locator);
+  await submitForm(form);
   const result = await locatorInWorkday(page, frame => frame.locator(ROOT), 120000, "课程搜索结果列表");
   await result.locator.getByRole("link").first().waitFor({ state: "visible", timeout: 30000 }).catch(() => {});
   // Confirm the actual query echo, independently from the prompt selection.
@@ -308,6 +342,7 @@ async function exportCurrentAndFutureTerms(page, entry, options) {
 
   const summary = [];
   for (const { campus, term } of targets) {
+    if (page.isClosed()) break;
     const termOptions = { ...options, campus, term, usesDefaultOutput: true, output: defaultOutputPath(campus, term) };
     const label = `${term} (${campus})`;
     console.log(`开始导出：${label}`);
@@ -327,11 +362,13 @@ async function exportCurrentAndFutureTerms(page, entry, options) {
     summary.push({ label, status, captured: report?.capturedSectionCount ?? 0, expected: report?.expectedSectionCount ?? "未知", file });
   }
 
+  const skipped = targets.length - summary.length;
+  if (skipped) console.error(`浏览器窗口已关闭，剩余 ${skipped} 个导出已跳过。`);
   console.log("学期导出汇总");
   for (const { label, status, captured, expected, file } of summary) {
     console.log(`- ${label} | ${status} | ${captured}/${expected} | ${file}`);
   }
-  if (summary.some(item => item.status === "失败")) process.exitCode = 1;
+  if (skipped || summary.some(item => item.status === "失败")) process.exitCode = 1;
   else if (summary.some(item => item.status === "不完整")) process.exitCode = 2;
 }
 
@@ -342,7 +379,7 @@ export async function main(args = process.argv.slice(2)) {
     throw new ExportError("参数无效。使用 --help 查看选项；用户名和密码不能作为命令行参数传入。");
   }
   if (options.help) {
-    console.log(`用法：npm run export:workday -- --campus UBC-V\n\n--campus UBC-V|UBC-O|all（必填，all 仅用于 --term auto）\n--term auto|"<学期名称>"（默认 auto，导出当前及未来学期）\n--level all|Undergraduate|Graduate|"Academic Level Not Applicable"（默认 all）\n--login manual|cwl（默认 manual；cwl 优先读取本地配置，缺省字段在终端输入，仍需手动 MFA）\n--browser msedge|chrome|chromium（Windows 默认 msedge）\n--output <JSON 路径>（仅显式指定单个 --term 时可用，默认写入 data/workday-exports/）\n--limit <数量>（按加载批次停止，只用于测试；不足总数会标记不完整）\n--max-batches <数量>（默认 1000）`);
+    console.log(`用法：npm run export:workday -- --campus UBC-V\n\n--campus UBC-V|UBC-O|all（必填，all 仅用于 --term auto）\n--term auto|"<学期名称>"（默认 auto，导出当前及未来学期）\n--level all|Undergraduate|Graduate|"Academic Level Not Applicable"（默认 all，只选择 ${DEFAULT_LEVELS.join(" 和 ")}）\n--login manual|cwl（默认 manual；cwl 优先读取本地配置，缺省字段在终端输入，仍需手动 MFA）\n--browser msedge|chrome|chromium（Windows 默认 msedge）\n--output <JSON 路径>（仅显式指定单个 --term 时可用，默认写入 data/workday-exports/）\n--limit <数量>（按加载批次停止，只用于测试；不足总数会标记不完整）\n--max-batches <数量>（默认 1000）`);
     return;
   }
   if (!options.autoTerms) await prepareOutput(options);

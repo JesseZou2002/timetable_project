@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { basename, resolve } from "node:path";
+import { errors } from "playwright";
 import { makeReport, normalizeRows, parseMeeting, parseTime, resultCount } from "../scripts/workday/parse.mjs";
-import { collect, defaultOutputPath, ExportError, locatorInWorkday, optionsFromArgs, selectPrompt } from "../scripts/workday/export.mjs";
+import { academicLevels, collect, defaultOutputPath, ExportError, locatorInWorkday, optionsFromArgs, selectPrompt, submitForm } from "../scripts/workday/export.mjs";
 import { advanceResults } from "../scripts/workday/dom.mjs";
 import { catalogSchema } from "../dist/services/validation.js";
 
@@ -121,34 +122,66 @@ test("explicit terms preserve default filenames and custom output paths", () => 
   assert.equal(custom.output, resolve("custom.json"));
 });
 
-function mockSelection(selectedCount, { label = "Undergraduate", displayedName = label } = {}) {
+test("the default and explicit all level select Undergraduate and Graduate", () => {
+  const args = ["--campus", "UBC-V"];
+  for (const levelArgs of [[], ["--level", "all"]]) {
+    const { level } = optionsFromArgs([...args, ...levelArgs]);
+    assert.deepEqual(academicLevels(level), ["Undergraduate", "Graduate"]);
+  }
+  const { level } = optionsFromArgs([...args, "--level", "Academic Level Not Applicable"]);
+  assert.deepEqual(academicLevels(level), ["Academic Level Not Applicable"]);
+});
+
+function mockSelection(selectedCount, { label = "Undergraduate", displayedName = label, choiceRole = "menuitemcheckbox" } = {}) {
   const events = [];
   let clicks = 0;
-  const locators = {
-    textbox: {
-      fill: async label => events.push(label),
-      press: async key => events.push(key),
+  let popupOpen = false;
+  const textbox = {
+    fill: async value => events.push(value),
+    press: async key => { popupOpen = key === "Enter"; events.push(key); },
+  };
+  const pill = {
+    count: async () => {
+      const count = selectedCount(clicks);
+      events.push(count);
+      return count;
     },
-    option: {
-      count: async () => {
-        const count = selectedCount(clicks);
-        events.push(count);
-        return count;
-      },
-      innerText: async () => displayedName,
+    innerText: async () => displayedName,
+  };
+  const choice = {
+    count: async () => popupOpen ? 1 : 0,
+    isVisible: async () => popupOpen,
+    getAttribute: async () => "false",
+    click: async () => { assert.equal(popupOpen, true); clicks++; events.push("click"); },
+  };
+  const roleLocator = roles => ({
+    roles,
+    or(other) { return roleLocator([...roles, ...other.roles]); },
+    and(selector) {
+      if (selector.startsWith(":not(")) {
+        assert.match(selector, /role="menu".*role="listbox".*selectedItem/);
+        assert.deepEqual(roles, ["option"]);
+        return pill;
+      }
+      assert.match(selector, /role="menu".*role="listbox".*:not\(/);
+      assert.ok(roles.includes(choiceRole));
+      return choice;
     },
-    menuitemcheckbox: {
-      count: async () => 1,
-      isVisible: async () => true,
-      getAttribute: async () => "false",
-      click: async () => { clicks++; events.push("click"); },
+    // A frame-wide option locator sees the dropdown option while it is open.
+    async count() {
+      const count = await pill.count();
+      return count + Number(popupOpen && roles.includes(choiceRole));
+    },
+  });
+  const frame = {
+    locator: selector => selector,
+    getByRole(role, { name }) {
+      if (role === "textbox") return textbox;
+      assert.match(displayedName, name);
+      return roleLocator([role]);
     },
   };
-  return { frame: { getByRole(role, { name }) {
-    if (role === "textbox") assert.equal(typeof name, "string");
-    else assert.match(displayedName, name);
-    return locators[role];
-  } }, events };
+  return { frame, events };
 }
 
 test("prompt selection waits for the pill to render after one checkbox click", async () => {
@@ -158,6 +191,14 @@ test("prompt selection waits for the pill to render after one checkbox click", a
   const { frame, events } = mockSelection(clicks => clicks && ++pollsAfterClick >= 3 ? 1 : 0, { label, displayedName });
   assert.equal(await selectPrompt(frame, "Start Date within", label), displayedName);
   assert.deepEqual(events, [label, "Enter", 0, "click", 0, 0, 1, "Escape", 1]);
+});
+
+test("prompt selection clicks a popup option and waits for a separate pill", async () => {
+  let pollsAfterClick = 0;
+  const { frame, events } = mockSelection(clicks => clicks && ++pollsAfterClick >= 2 ? 1 : 0,
+    { choiceRole: "option" });
+  assert.equal(await selectPrompt(frame, "Academic Level", "Undergraduate"), "Undergraduate");
+  assert.deepEqual(events, ["Undergraduate", "Enter", 0, "click", 0, 1, "Escape", 1]);
 });
 
 test("prompt selection reports a missing or ambiguous pill count", async t => {
@@ -178,6 +219,53 @@ test("Workday locator timeouts identify the stage", async () => {
   const page = { isClosed: () => false, frames: () => [] };
   await assert.rejects(locatorInWorkday(page, () => {}, 0, "Find Course Sections 弹窗"),
     { constructor: ExportError, message: "等待【Find Course Sections 弹窗】超时。请确认登录、MFA 和网络连接正常。" });
+});
+
+function mockSubmission({ closesAfter = Infinity, hasError = false } = {}) {
+  let clicks = 0;
+  let waits = 0;
+  const locator = {
+    getByRole(role, options) {
+      assert.equal(role, "button");
+      assert.deepEqual(options, { name: "OK", exact: true });
+      return { async click() { clicks++; } };
+    },
+    getByText(text) {
+      assert.match("Errors:", text);
+      return {
+        filter(options) { assert.deepEqual(options, { visible: true }); return this; },
+        first() { return this; },
+        async isVisible() { return hasError && clicks > 0; },
+      };
+    },
+    async isVisible() { return clicks < closesAfter; },
+    async waitFor(options) {
+      assert.deepEqual(options, { state: "hidden", timeout: 2000 });
+      waits++;
+      if (await this.isVisible()) throw new errors.TimeoutError("Dialog is still visible");
+    },
+  };
+  return { form: { locator }, clicks: () => clicks, waits: () => waits };
+}
+
+test("form submission retries OK if the first click only moves focus", async () => {
+  const mock = mockSubmission({ closesAfter: 2 });
+  await submitForm(mock.form);
+  assert.equal(mock.clicks(), 2);
+  assert.equal(mock.waits(), 2);
+});
+
+test("form submission stops on a visible validation error", async () => {
+  const mock = mockSubmission({ hasError: true });
+  await assert.rejects(submitForm(mock.form), { constructor: ExportError, message: /Errors:/ });
+  assert.equal(mock.clicks(), 1);
+  assert.equal(mock.waits(), 1);
+});
+
+test("form submission stops after three clicks if the dialog stays open", async () => {
+  const mock = mockSubmission();
+  await assert.rejects(submitForm(mock.form), { constructor: ExportError, message: /OK 3 次/ });
+  assert.equal(mock.clicks(), 3);
 });
 
 test("collector detects exact completion and writes an incomplete checkpoint when limited", async () => {

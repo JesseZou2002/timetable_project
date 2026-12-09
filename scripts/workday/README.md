@@ -53,7 +53,7 @@ npm.cmd run export:workday -- --term "2026-27 Winter Term 1" --campus UBC-V --lo
 
 使用 `--term "<学期名称>"` 可单独导出一个学期。填写 Workday 显示的完整学期名称，校区后缀由必填的 `--campus UBC-V` 或 `--campus UBC-O` 提供。脚本会搜索完整名称，例如 `2026-27 Winter Term 1 (UBC-V)`，并从所选选项读取日期范围，找不到唯一选项时停止。只有显式指定单个学期时才可使用 `--output`。
 
-默认 `--level all`，会同时选择 Undergraduate、Graduate、Academic Level Not Applicable 三种层级；任何一个选项无法确认都会停止，不会把不确定的范围当作全部。也可用 `--level Undergraduate` 等单独指定层级，或分别运行不同学期。完整导出仅表示你账号在这些筛选条件下可见的结果，不代表包含所有历史课程。
+默认 `--level all` 只选择 Undergraduate 和 Graduate。可用 `--level Undergraduate`、`--level Graduate` 或 `--level "Academic Level Not Applicable"` 单独指定层级。脚本会确认每个指定层级的选择。导出的完整性以你的账号在本次筛选条件下可见的结果为准。
 
 建议先进行一批数据的检查：
 
