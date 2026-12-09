@@ -1,0 +1,261 @@
+// 读取命令行参数，打开浏览器，登录 Workday，采集课程 Section 数据，保存为 JSON 文件。
+// 脚本会自动读取本地配置的 CWL 凭据（credentials.local.json），缺省字段在终端输入，仍需手动 MFA。
+
+import { parseArgs } from "node:util";
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
+import { access, mkdir, rename, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { chromium } from "playwright";
+import { readResults, advanceResults } from "./dom.mjs";
+import { makeReport, sectionKey } from "./parse.mjs";
+import { CwlLoginError, submitCwlLogin } from "./login.mjs";
+import { CredentialsConfigError, readLocalCredentials, resolveCredentials } from "./credentials.mjs";
+import { SubjectExportError, collectSubjects, discoverSubjects, selectSubject } from "./subjects.mjs";
+
+const ROOT = '[data-automation-id="faceted_search_result"]';
+const WORKDAY_ORIGIN = "https://wd10.myworkday.com";
+const WORKDAY_HOME = `${WORKDAY_ORIGIN}/ubc/d/pex/home.htmld`;
+const CWL_ORIGIN = "https://authentication.ubc.ca";
+const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+class ExportError extends Error {}
+
+export function optionsFromArgs(args) {
+  const { values } = parseArgs({ args, strict: true, options: {
+    term: { type: "string" }, campus: { type: "string" }, level: { type: "string", default: "all" },
+    login: { type: "string", default: "manual" }, browser: { type: "string", default: process.platform === "win32" ? "msedge" : "chromium" },
+    output: { type: "string" }, limit: { type: "string" }, "max-batches": { type: "string", default: "1000" },
+    help: { type: "boolean", default: false },
+  } });
+  if (values.help) return { help: true };
+  if (!values.term?.trim() || !["UBC-V", "UBC-O"].includes(values.campus)) throw new ExportError("请指定 --term 和 --campus UBC-V 或 UBC-O。");
+  if (/\(UBC-[VO]\)/.test(values.term)) throw new ExportError("--term 只填学期名称；校区通过 --campus 指定。");
+  if (!["all", "Undergraduate", "Graduate", "Academic Level Not Applicable"].includes(values.level)) throw new ExportError("--level 必须是 all、Undergraduate、Graduate 或 Academic Level Not Applicable。");
+  if (!["manual", "cwl"].includes(values.login)) throw new ExportError("--login 必须是 manual 或 cwl。");
+  if (!["msedge", "chrome", "chromium"].includes(values.browser)) throw new ExportError("--browser 必须是 msedge、chrome 或 chromium。");
+  const positive = (value, label) => {
+    if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) throw new ExportError(`${label} 必须是正整数。`);
+    return Number(value);
+  };
+  return { ...values, term: values.term.trim(), maxBatches: positive(values["max-batches"], "--max-batches"),
+    limit: values.limit === undefined ? Infinity : positive(values.limit, "--limit"),
+    output: resolve(values.output ?? `data/workday-exports/${values.campus}-${Date.now()}.json`),
+  };
+}
+
+async function hiddenPassword() {
+  if (!process.stdin.isTTY) throw new ExportError("隐藏密码输入需要交互式终端；也可使用 --login manual 在浏览器登录。");
+  const silent = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+  const readline = createInterface({ input: process.stdin, output: silent, terminal: true });
+  process.stdout.write("CWL 密码（输入不可见，不会保存）: ");
+  try { return await readline.question(""); }
+  finally { readline.close(); process.stdout.write("\n"); }
+}
+
+async function locatorInWorkday(page, factory, timeout = 30000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (page.isClosed()) throw new ExportError("浏览器窗口已关闭。");
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith(`${WORKDAY_ORIGIN}/ubc/`)) continue;
+      const candidate = factory(frame);
+      if (await candidate.first().isVisible().catch(() => false)) return { frame, locator: candidate.first() };
+    }
+    await pause(400);
+  }
+  throw new ExportError("等待 Workday 页面超时。请确认登录、MFA 和网络连接正常。");
+}
+
+async function login(page, options) {
+  await page.goto(WORKDAY_HOME, { waitUntil: "domcontentloaded", timeout: 60000 });
+  if (options.login === "cwl") {
+    let credentials;
+    try {
+      await page.locator('input[name="j_username"]:visible').waitFor({ timeout: 60000 });
+      if (new URL(page.url()).origin !== CWL_ORIGIN) throw new ExportError("当前不是 UBC 官方 CWL 登录页面，已停止自动填写。");
+      credentials = await resolveCredentials(await readLocalCredentials(), {
+        async username() {
+          const terminal = createInterface({ input: process.stdin, output: process.stdout });
+          try { return await terminal.question("CWL 用户名（仅本次登录使用）: "); }
+          finally { terminal.close(); }
+        },
+        password: hiddenPassword,
+      });
+      if (new URL(page.url()).origin !== CWL_ORIGIN) throw new ExportError("登录页面已改变，已停止自动填写。");
+      await submitCwlLogin(page, credentials.username, credentials.password);
+    } catch (error) {
+      // Keep the browser and continue with the same login/MFA wait. Do not
+      // discard the user's session merely because an automation step failed.
+      const safeMessage = error instanceof ExportError || error instanceof CwlLoginError || error instanceof CredentialsConfigError
+        ? error.message : "CWL 自动登录在准备登录表单或读取终端输入时未完成。";
+      console.error(safeMessage);
+      if (page.isClosed()) throw new ExportError("浏览器窗口已关闭，请重新运行脚本。");
+      console.log("已保留浏览器。请在官方页面手动完成登录，成功后脚本会自动继续，无需重新运行。");
+    } finally {
+      if (credentials) { credentials.username = ""; credentials.password = ""; }
+    }
+  }
+  console.log("请在浏览器完成登录及 MFA；脚本会等待最多 10 分钟，不会自动批准 MFA。");
+  await locatorInWorkday(page, frame => frame.getByRole("button", { name: /^Profile / }), 10 * 60 * 1000);
+  // Avoid gateway.htmld reloadToken and the mixed-content home redirect observed in the shared browser.
+  await page.goto(WORKDAY_HOME, { waitUntil: "domcontentloaded", timeout: 60000 });
+  return locatorInWorkday(page, frame => frame.getByRole("button", { name: "Find Course Sections", exact: true }), 60000);
+}
+
+async function selectPrompt(frame, field, label) {
+  const input = frame.getByRole("textbox", { name: field, exact: true });
+  const selected = frame.getByRole("option", { name: new RegExp(`^${escape(label)}(?:,| \\(|$)`) });
+  await input.fill(label);
+  await input.press("Enter");
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    if (await selected.count()) break;
+    const choice = frame.getByRole("menuitemcheckbox", { name: new RegExp(`^${escape(label)}(?: \\(|$)`) });
+    if (await choice.count() === 1 && await choice.isVisible()) {
+      if (await choice.getAttribute("aria-checked") !== "true") await choice.click();
+      break;
+    }
+    await pause(300);
+  }
+  await input.press("Escape");
+  if (await selected.count() !== 1) throw new ExportError(`无法唯一选择 ${field}：${label}。请核对完整名称。`);
+  return await selected.innerText();
+}
+
+async function openResults(page, entry, options) {
+  await entry.locator.click();
+  const form = await locatorInWorkday(page, frame => frame.getByRole("dialog", { name: "Find Course Sections", exact: true }));
+  const label = `${options.term} (${options.campus})`;
+  const selectedText = await selectPrompt(form.frame, "Start Date within", label);
+  // The selected prompt includes exact start/end dates; do not guess term bounds.
+  const selectedOption = form.frame.getByRole("option", { name: new RegExp(`^${escape(label)}`) });
+  const fullLabel = `${selectedText} ${await selectedOption.getAttribute("aria-label") ?? ""} ${await selectedOption.getAttribute("title") ?? ""}`;
+  const dates = /(\d{4}-\d{2}-\d{2})\s*-\s*(\d{4}-\d{2}-\d{2})/.exec(fullLabel);
+  if (!dates) throw new ExportError("学期选项没有可识别的起止日期，已停止，避免错误归属课程。");
+  const levels = options.level === "all" ? ["Undergraduate", "Graduate", "Academic Level Not Applicable"] : [options.level];
+  for (const level of levels) await selectPrompt(form.frame, "Academic Level", level);
+  await form.locator.getByRole("button", { name: "OK", exact: true }).click();
+  const result = await locatorInWorkday(page, frame => frame.locator(ROOT), 120000);
+  await result.locator.getByRole("link").first().waitFor({ state: "visible", timeout: 30000 }).catch(() => {});
+  // Confirm the actual query echo, independently from the prompt selection.
+  const main = result.frame.getByRole("main").last();
+  const text = await main.innerText();
+  if (!text.includes(label) || !levels.every(level => text.includes(level))) throw new ExportError("结果页的学期或课程层级与指定条件不一致。");
+  return { ...result, bounds: { startDate: dates[1], endDate: dates[2] } };
+}
+
+async function assertNewFile(file) {
+  try { await access(file); } catch (error) { if (error.code === "ENOENT") return; throw error; }
+  throw new ExportError("输出文件已存在，请使用新的 --output 路径，避免覆盖已有导出。");
+}
+
+async function save(file, report) {
+  const temporary = `${file}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
+  await rename(temporary, file);
+}
+
+export async function collect(result, options, onCheckpoint = async () => {}) {
+  const unique = new Map(); let expected = null; let reason = "max-batches"; let stalled = 0;
+  for (let batch = 0; batch < options.maxBatches; batch++) {
+    const snapshot = await result.locator.evaluate(readResults);
+    if (snapshot.total === null) throw new ExportError("无法识别结果总数，不能确认完整性。");
+    if (expected !== null && snapshot.total !== expected) throw new ExportError("采集过程中结果总数改变，请重新运行以获取一致的目录。");
+    expected = snapshot.total;
+    const before = unique.size;
+    for (const row of snapshot.rows) {
+      if (!row.heading || !row.summary) throw new ExportError("课程列表结构已变化，已停止解析。");
+      unique.set(sectionKey(row), row);
+    }
+    if (unique.size !== before) console.log(`已采集 ${unique.size}/${expected} 个 Section`);
+    if (batch % 5 === 0) await onCheckpoint([...unique.values()], expected, "in-progress");
+    if (unique.size === expected) { reason = "complete"; break; }
+    if (unique.size > expected) { reason = "count-mismatch"; break; }
+    if (unique.size >= options.limit) { reason = "requested-limit"; break; }
+    stalled = unique.size === before ? stalled + 1 : 0;
+    if (stalled >= 3) { reason = "no-new-results"; break; }
+    await result.locator.evaluate(advanceResults);
+    // Poll for newly loaded or virtualized cards; do not fire requests in parallel.
+    const signature = JSON.stringify(snapshot.rows.map(sectionKey));
+    const deadline = Date.now() + 10000;
+    await pause(1200);
+    while (Date.now() < deadline) {
+      const current = await result.locator.evaluate(readResults);
+      if (JSON.stringify(current.rows.map(sectionKey)) !== signature) break;
+      const next = result.frame.getByRole("button", { name: /^(Next Page|Load More|Show More Results)$/i });
+      if (await next.count() === 1 && await next.isVisible() && await next.isEnabled()) { await next.click(); break; }
+      await pause(500);
+    }
+  }
+  const rows = [...unique.values()];
+  await onCheckpoint(rows, expected, reason);
+  return { rows, expectedTotal: expected, reason };
+}
+
+export async function main(args = process.argv.slice(2)) {
+  let options;
+  try { options = optionsFromArgs(args); } catch (error) {
+    if (error instanceof ExportError) throw error;
+    throw new ExportError("参数无效。使用 --help 查看选项；用户名和密码不能作为命令行参数传入。");
+  }
+  if (options.help) {
+    console.log(`用法：npm run export:workday -- --term "2026-27 Winter Term 1" --campus UBC-V\n\n--level all|Undergraduate|Graduate|"Academic Level Not Applicable"（默认 all）\n--login manual|cwl（默认 manual；cwl 优先读取本地配置，缺省字段在终端输入，仍需手动 MFA）\n--browser msedge|chrome|chromium（Windows 默认 msedge）\n--output <JSON 路径>（默认 data/workday-exports/ 下的新文件）\n--limit <数量>（按加载批次停止，只用于测试；不足总数会标记不完整）\n--max-batches <数量>（默认 1000）`);
+    return;
+  }
+  await mkdir(dirname(options.output), { recursive: true });
+  await assertNewFile(options.output); await assertNewFile(`${options.output}.partial.json`);
+  let browser; let result; let lastReport;
+  try {
+    try {
+      browser = await chromium.launch({ headless: false, ...(options.browser === "chromium" ? {} : { channel: options.browser }) });
+    } catch { throw new ExportError("无法启动浏览器。可选择 --browser msedge/chrome，或先执行 npx playwright install chromium。"); }
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 1000 }, acceptDownloads: false });
+    const page = await context.newPage();
+    const entry = await login(page, options);
+    result = await openResults(page, entry, options);
+    const checkpoint = async (rows, total, reason, partitions) => {
+      lastReport = makeReport(rows, options, total, reason, result.bounds);
+      if (partitions) lastReport.partitions = [...partitions];
+      if (reason !== "complete") { lastReport.complete = false; lastReport.captureComplete = false; }
+      await save(`${options.output}.partial.json`, lastReport);
+    };
+    const initial = await result.locator.evaluate(readResults);
+    let captured;
+    // Large unfiltered queries may stop loading at 2000 cards. Split before
+    // reaching that boundary, while preserving the original global count.
+    if (initial.total > 1500 && options.limit === Infinity) {
+      console.log(`查询共 ${initial.total} 个 Section，将按 Course Subject 分组采集。`);
+      await checkpoint(initial.rows, initial.total, "discovering-subjects", []);
+      const subjects = await discoverSubjects(result.frame, options.campus);
+      console.log(`已识别 ${subjects.length} 个学科选项。`);
+      captured = await collectSubjects(subjects, initial.total, options, async (subject, saveGroup, limit) => {
+        console.log(`采集学科：${subject.label}`);
+        await selectSubject(result, subject);
+        return collect(result, { ...options, limit }, saveGroup);
+      }, checkpoint);
+    } else {
+      captured = await collect(result, options, checkpoint);
+    }
+    const report = makeReport(captured.rows, options, captured.expectedTotal, captured.reason, result.bounds);
+    if (captured.partitions) report.partitions = captured.partitions;
+    if (captured.reason !== "complete") { report.complete = false; report.captureComplete = false; }
+    await save(options.output, report);
+    console.log(`导出完成：${options.output}\n班次 ${report.capturedSectionCount}/${report.expectedSectionCount}，课程 ${report.catalog.courses.length}。\n完整性：${report.complete ? "完整（限本次查询范围）" : "不完整，请检查 stopReason 和 issues"}`);
+    if (!report.complete) process.exitCode = 2;
+  } catch (error) {
+    if (lastReport) {
+      await save(`${options.output}.partial.json`, { ...lastReport, complete: false, captureComplete: false, stopReason: "interrupted-or-error" });
+      console.error(`已保留不完整采集：${options.output}.partial.json`);
+    }
+    if (error instanceof ExportError) throw error;
+    if (error instanceof SubjectExportError) throw new ExportError(error.message);
+    throw new ExportError("采集未完成。请检查网络、浏览器登录状态或页面结构；原始浏览器错误未输出，以避免泄露登录信息。");
+  } finally { await browser?.close().catch(() => {}); }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch(error => { console.error(error instanceof ExportError ? error.message : "导出失败。"); process.exitCode = 1; });
+}

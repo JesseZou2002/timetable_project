@@ -1,0 +1,6 @@
+node_modules/
+dist/
+web-dist/
+*.tsbuildinfo
+data/workday-exports/
+scripts/workday/credentials.local.json
