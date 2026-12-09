@@ -8,7 +8,13 @@
 
 课程目录目前使用 [虚构测试数据](./src/data/sample-catalog.ts)，不代表 UBC 实际开课、教师或注册状态。所有演示课程的 Workday 链接均降级到首页。
 
-如需按校区和学期获取实际课程，可在本机运行 [Workday 导出脚本](./scripts/workday/README.md)。它支持手动登录或终端隐藏密码输入，再分批采集课程并检查数量完整性；输出 JSON，不直接替换当前目录。
+## 课程数据获取
+
+实际 UBC 课程通过本地 Playwright 脚本 `scripts/workday/export.mjs` 获取。在本机浏览器完成 CWL 登录与 MFA 后，脚本从 Workday 采集所选校区（`UBC-V`、`UBC-O` 或 `all`）的课程。默认自动发现 `Current Periods` 的全部学期和每个校区 `Future Periods` 的第一个学期，采集 Undergraduate 和 Graduate 课程。未设置采集上限时，超过 1500 个 Section 的查询会自动按学科分组，并在合并去重后核对总数。
+
+JSON 默认保存到 `data/workday-exports/`，供后续导入。完整导出后，每个校区和学期最多保留两份。不完整的导出保留检查点和现有备份。
+
+运行命令和参数详见 [scripts/workday/README.md](./scripts/workday/README.md)。
 
 ## Workday 登录与 CWL 身份
 
