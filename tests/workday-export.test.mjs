@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { basename, resolve } from "node:path";
 import { errors } from "playwright";
 import { makeReport, normalizeRows, parseMeeting, parseTime, resultCount } from "../scripts/workday/parse.mjs";
-import { academicLevels, collect, defaultOutputPath, ExportError, locatorInWorkday, optionsFromArgs, selectPrompt, submitForm } from "../scripts/workday/export.mjs";
-import { advanceResults } from "../scripts/workday/dom.mjs";
+import { academicLevels, collect, defaultOutputPath, ExportError, locatorInWorkday, optionsFromArgs, safeExportError, selectPrompt, submitForm, waitForCourseResults } from "../scripts/workday/export.mjs";
+import { advanceResults, readResults } from "../scripts/workday/dom.mjs";
 import { catalogSchema } from "../dist/services/validation.js";
 
 const options = { term: "2026-27 Winter Term 1", campus: "UBC-V", level: "Undergraduate", startDate: "2026-09-08", endDate: "2026-12-07", timestamp: "2026-11-07T00:00:00Z" };
@@ -132,7 +132,7 @@ test("the default and explicit all level select Undergraduate and Graduate", () 
   assert.deepEqual(academicLevels(level), ["Academic Level Not Applicable"]);
 });
 
-function mockSelection(selectedCount, { label = "Undergraduate", displayedName = label, choiceRole = "menuitemcheckbox" } = {}) {
+function mockSelection(selectedCount, { label = "Undergraduate", displayedName = label, choiceRoles = ["menuitemcheckbox"] } = {}) {
   const events = [];
   let clicks = 0;
   let popupOpen = false;
@@ -148,12 +148,6 @@ function mockSelection(selectedCount, { label = "Undergraduate", displayedName =
     },
     innerText: async () => displayedName,
   };
-  const choice = {
-    count: async () => popupOpen ? 1 : 0,
-    isVisible: async () => popupOpen,
-    getAttribute: async () => "false",
-    click: async () => { assert.equal(popupOpen, true); clicks++; events.push("click"); },
-  };
   const roleLocator = roles => ({
     roles,
     or(other) { return roleLocator([...roles, ...other.roles]); },
@@ -164,13 +158,23 @@ function mockSelection(selectedCount, { label = "Undergraduate", displayedName =
         return pill;
       }
       assert.match(selector, /role="menu".*role="listbox".*:not\(/);
-      assert.ok(roles.includes(choiceRole));
-      return choice;
+      const matches = roles.filter(role => choiceRoles.includes(role));
+      return {
+        count: async () => popupOpen ? matches.length : 0,
+        isVisible: async () => popupOpen && matches.length > 0,
+        getAttribute: async () => "false",
+        click: async () => {
+          assert.equal(popupOpen, true);
+          assert.equal(matches.length, 1);
+          clicks++;
+          events.push(choiceRoles.length > 1 ? `click ${matches[0]}` : "click");
+        },
+      };
     },
     // A frame-wide option locator sees the dropdown option while it is open.
     async count() {
       const count = await pill.count();
-      return count + Number(popupOpen && roles.includes(choiceRole));
+      return count + (popupOpen ? roles.filter(role => choiceRoles.includes(role)).length : 0);
     },
   });
   const frame = {
@@ -196,9 +200,15 @@ test("prompt selection waits for the pill to render after one checkbox click", a
 test("prompt selection clicks a popup option and waits for a separate pill", async () => {
   let pollsAfterClick = 0;
   const { frame, events } = mockSelection(clicks => clicks && ++pollsAfterClick >= 2 ? 1 : 0,
-    { choiceRole: "option" });
+    { choiceRoles: ["option"] });
   assert.equal(await selectPrompt(frame, "Academic Level", "Undergraduate"), "Undergraduate");
   assert.deepEqual(events, ["Undergraduate", "Enter", 0, "click", 0, 1, "Escape", 1]);
+});
+
+test("prompt selection prefers the checkbox nested in a matching popup option", async () => {
+  const { frame, events } = mockSelection(clicks => clicks, { choiceRoles: ["option", "checkbox"] });
+  assert.equal(await selectPrompt(frame, "Academic Level", "Undergraduate"), "Undergraduate");
+  assert.deepEqual(events, ["Undergraduate", "Enter", 0, "click checkbox", 1, "Escape", 1]);
 });
 
 test("prompt selection reports a missing or ambiguous pill count", async t => {
@@ -219,6 +229,34 @@ test("Workday locator timeouts identify the stage", async () => {
   const page = { isClosed: () => false, frames: () => [] };
   await assert.rejects(locatorInWorkday(page, () => {}, 0, "Find Course Sections 弹窗"),
     { constructor: ExportError, message: "等待【Find Course Sections 弹窗】超时。请确认登录、MFA 和网络连接正常。" });
+});
+
+test("unexpected export errors report a known step and error type without raw details", () => {
+  const rawMessage = "Browser log https://example.invalid/?reloadToken=sensitive with user private-credential";
+  const timeout = safeExportError(new errors.TimeoutError(rawMessage), "选择课程层级");
+  assert.ok(timeout instanceof ExportError);
+  assert.match(timeout.message, /步骤：选择课程层级，错误类型：TimeoutError/);
+  assert.doesNotMatch(timeout.message, /example\.invalid|reloadToken|private-credential/);
+
+  const custom = safeExportError(Object.assign(new Error(rawMessage), { name: "PrivateCredentialError" }), "保存导出文件");
+  assert.match(custom.message, /步骤：保存导出文件，错误类型：未知错误/);
+  assert.doesNotMatch(custom.message, /PrivateCredentialError|private-credential/);
+});
+
+test("zero-result pages finish as soon as the result count renders", async () => {
+  let reads = 0;
+  const locator = {
+    getByRole(role) {
+      assert.equal(role, "link");
+      return { first: () => ({ isVisible: async () => false }) };
+    },
+    async evaluate(callback) {
+      assert.equal(callback, readResults);
+      return { total: ++reads === 2 ? 0 : null, rows: [] };
+    },
+  };
+  await waitForCourseResults(locator);
+  assert.equal(reads, 2);
 });
 
 function mockSubmission({ closesAfter = Infinity, hasError = false } = {}) {

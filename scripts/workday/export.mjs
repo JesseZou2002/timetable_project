@@ -143,20 +143,27 @@ export async function selectPrompt(frame, field, label, dialog = frame) {
   const input = dialog.getByRole("textbox", { name: field, exact: true });
   const name = promptName(label);
   const selected = selectedPromptOption(dialog, name);
-  const choice = frame.getByRole("menuitemcheckbox", { name })
-    .or(frame.getByRole("checkbox", { name }))
-    .or(frame.getByRole("option", { name }))
-    .and(frame.locator(`${PROMPT_POPUP} :not(${PROMPT_CHIP}, ${PROMPT_CHIP} *)`));
+  const dropdown = frame.locator(`${PROMPT_POPUP} :not(${PROMPT_CHIP}, ${PROMPT_CHIP} *)`);
+  // A single dropdown row can expose both a checkbox and a surrounding option.
+  const choices = ["menuitemcheckbox", "checkbox", "option"]
+    .map(role => frame.getByRole(role, { name }).and(dropdown));
   await input.fill(label);
   await input.press("Enter");
   const deadline = Date.now() + 20000;
   let clicked = false;
   while (Date.now() < deadline) {
     if (await selected.count()) break;
-    if (!clicked && await choice.count() === 1 && await choice.isVisible()) {
-      clicked = true;
-      if (await choice.getAttribute("aria-checked") !== "true") {
-        await choice.click({ timeout: Math.max(1, deadline - Date.now()) });
+    if (!clicked) {
+      for (const choice of choices) {
+        const count = await choice.count();
+        if (!count) continue;
+        if (count === 1 && await choice.isVisible()) {
+          clicked = true;
+          if (await choice.getAttribute("aria-checked") !== "true") {
+            await choice.click({ timeout: Math.max(1, deadline - Date.now()) });
+          }
+        }
+        break;
       }
     }
     await pause(300);
@@ -192,25 +199,48 @@ export async function submitForm(form) {
   if (await form.locator.isVisible()) throw new ExportError("点击 OK 3 次后，Find Course Sections 弹窗仍未关闭。");
 }
 
+export async function waitForCourseResults(locator) {
+  const link = locator.getByRole("link").first();
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (await link.isVisible()) return;
+    const snapshot = await locator.evaluate(readResults, undefined, { timeout: 5000 });
+    if (snapshot.total === 0) return;
+    await pause(250);
+  }
+}
+
 async function openResults(page, entry, options) {
-  const form = await openForm(page, entry);
-  const label = `${options.term} (${options.campus})`;
-  const selectedText = await selectPrompt(form.frame, "Start Date within", label, form.locator);
-  // The selected prompt includes exact start/end dates; do not guess term bounds.
-  const selectedOption = selectedPromptOption(form.locator, promptName(label));
-  const fullLabel = `${selectedText} ${await selectedOption.getAttribute("aria-label") ?? ""} ${await selectedOption.getAttribute("title") ?? ""}`;
-  const dates = /(\d{4}-\d{2}-\d{2})\s*-\s*(\d{4}-\d{2}-\d{2})/.exec(fullLabel);
-  if (!dates) throw new ExportError("学期选项没有可识别的起止日期，已停止，避免错误归属课程。");
-  const levels = academicLevels(options.level);
-  for (const level of levels) await selectPrompt(form.frame, "Academic Level", level, form.locator);
-  await submitForm(form);
-  const result = await locatorInWorkday(page, frame => frame.locator(ROOT), 120000, "课程搜索结果列表");
-  await result.locator.getByRole("link").first().waitFor({ state: "visible", timeout: 30000 }).catch(() => {});
-  // Confirm the actual query echo, independently from the prompt selection.
-  const main = result.frame.getByRole("main").last();
-  const text = await main.innerText();
-  if (!text.includes(label) || !levels.every(level => text.includes(level))) throw new ExportError("结果页的学期或课程层级与指定条件不一致。");
-  return { ...result, bounds: { startDate: dates[1], endDate: dates[2] } };
+  let step = "打开弹窗";
+  try {
+    const form = await openForm(page, entry);
+    step = "选择学期";
+    const label = `${options.term} (${options.campus})`;
+    const selectedText = await selectPrompt(form.frame, "Start Date within", label, form.locator);
+
+    step = "读取学期日期";
+    const selectedOption = selectedPromptOption(form.locator, promptName(label));
+    const fullLabel = `${selectedText} ${await selectedOption.getAttribute("aria-label") ?? ""} ${await selectedOption.getAttribute("title") ?? ""}`;
+    const dates = /(\d{4}-\d{2}-\d{2})\s*-\s*(\d{4}-\d{2}-\d{2})/.exec(fullLabel);
+    if (!dates) throw new ExportError("学期选项没有可识别的起止日期，已停止，避免错误归属课程。");
+
+    step = "选择课程层级";
+    const levels = academicLevels(options.level);
+    for (const level of levels) await selectPrompt(form.frame, "Academic Level", level, form.locator);
+    step = "提交弹窗";
+    await submitForm(form);
+
+    step = "等待结果列表";
+    const result = await locatorInWorkday(page, frame => frame.locator(ROOT), 120000, "课程搜索结果列表");
+    await waitForCourseResults(result.locator);
+
+    step = "校验结果页条件";
+    const text = await result.frame.getByRole("main").last().innerText();
+    if (!text.includes(label) || !levels.every(level => text.includes(level))) throw new ExportError("结果页的学期或课程层级与指定条件不一致。");
+    return { ...result, bounds: { startDate: dates[1], endDate: dates[2] } };
+  } catch (error) {
+    throw safeExportError(error, step);
+  }
 }
 
 async function assertNewFile(file) {
@@ -280,17 +310,21 @@ async function prepareOutput(options) {
   await assertNewFile(`${options.output}.partial.json`);
 }
 
-function safeExportError(error) {
+export function safeExportError(error, step = "运行 Workday 导出") {
   if (error instanceof ExportError) return error;
   if (error instanceof SubjectExportError || error instanceof PeriodDiscoveryError) return new ExportError(error.message);
-  return new ExportError("采集未完成。请检查网络、浏览器登录状态或页面结构；原始浏览器错误未输出，以避免泄露登录信息。");
+  const safeNames = ["Error", "TimeoutError", "TargetClosedError", "AbortError", "TypeError", "RangeError", "ReferenceError", "SyntaxError"];
+  const name = safeNames.includes(error?.name) ? error.name : "未知错误";
+  return new ExportError(`采集未完成（步骤：${step}，错误类型：${name}）。请检查网络、浏览器登录状态或页面结构。`);
 }
 
 async function exportTerm(page, entry, options) {
   const partialPath = `${options.output}.partial.json`;
   let lastReport;
+  let step = "打开结果页";
   try {
     const result = await openResults(page, entry, options);
+    step = "采集课程列表";
     const checkpoint = async (rows, total, reason, partitions) => {
       lastReport = makeReport(rows, options, total, reason, result.bounds);
       if (partitions) lastReport.partitions = [...partitions];
@@ -317,6 +351,7 @@ async function exportTerm(page, entry, options) {
     const report = makeReport(captured.rows, options, captured.expectedTotal, captured.reason, result.bounds);
     if (captured.partitions) report.partitions = captured.partitions;
     if (captured.reason !== "complete") { report.complete = false; report.captureComplete = false; }
+    step = "保存导出文件";
     await saveFinalReport(options, report);
     console.log(`导出完成：${options.output}\n班次 ${report.capturedSectionCount}/${report.expectedSectionCount}，课程 ${report.catalog.courses.length}。\n完整性：${report.complete ? "完整（限本次查询范围）" : "不完整，请检查 stopReason 和 issues"}`);
     return { report };
@@ -331,7 +366,7 @@ async function exportTerm(page, entry, options) {
         console.error(`无法更新检查点：${partialPath}`);
       }
     }
-    return { error: safeExportError(error), report: lastReport, checkpointPath };
+    return { error: safeExportError(error, step), report: lastReport, checkpointPath };
   }
 }
 

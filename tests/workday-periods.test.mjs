@@ -18,14 +18,15 @@ const option = (campus, term) => `${term} (${campus}) (2026-09-01-2027-04-30)`;
 
 const periods = {
   [future]: {
-    [oYear]: [option("UBC-O", winter), option("UBC-O", term2)],
-    [vYear]: [option("UBC-V", winter), option("UBC-V", term2)],
+    [oYear]: [option("UBC-O", winter), option("UBC-O", term2), option("UBC-O", "2027 Summer Term 1")],
+    [vYear]: [option("UBC-V", term2), option("UBC-V", "2027 Summer Session"),
+      option("UBC-V", "2027 Summer Term 1"), option("UBC-V", "2027 Summer Term 2")],
     [laterOYear]: [option("UBC-O", "2027-28 Winter Session")],
     [laterVYear]: [option("UBC-V", "2027-28 Winter Session")],
   },
   [current]: {
     [oYear]: [option("UBC-O", winter), option("UBC-O", term1)],
-    [vYear]: [option("UBC-V", winter), option("UBC-V", term1), option("UBC-V", "2027 Summer Session")],
+    [vYear]: [option("UBC-V", winter), option("UBC-V", term1), option("UBC-V", "2026 Summer Session")],
     [previousVYear]: [option("UBC-V", "2026 Summer Term 2")],
   },
   [past]: { [previousVYear]: [option("UBC-V", "2025-26 Winter Term 2")] },
@@ -132,12 +133,12 @@ function mockForm(periods, { backButton = true, emptyMessage = true } = {}) {
   };
 }
 
-test("both-campus discovery visits all Current years and only the first two Future years", async () => {
+test("both-campus discovery keeps all Current terms and one term per Future year", async () => {
   const mock = mockForm(periods);
   assert.deepEqual(await discoverCurrentAndFutureTerms(mock.form, "all"), [
     target("UBC-O", winter), target("UBC-O", term1), target("UBC-V", winter),
-    target("UBC-V", term1), target("UBC-V", "2027 Summer Session"), target("UBC-V", "2026 Summer Term 2"),
-    target("UBC-O", term2), target("UBC-V", term2),
+    target("UBC-V", term1), target("UBC-V", "2026 Summer Session"), target("UBC-V", "2026 Summer Term 2"),
+    target("UBC-V", term2),
   ]);
   assert.deepEqual(mock.visited, [
     current, `${current} / ${oYear}`, `${current} / ${vYear}`, `${current} / ${previousVYear}`,
@@ -146,7 +147,7 @@ test("both-campus discovery visits all Current years and only the first two Futu
   assert.deepEqual(mock.backs, [oYear, vYear, oYear]);
   assert.ok(mock.scrolled.includes(current));
   assert.ok(mock.scrolled.includes(`${current} / ${vYear}`));
-  assert.ok(!mock.scrolled.includes(future));
+  assert.ok(!mock.scrolled.some(path => path.startsWith(future)));
   assert.equal(mock.isOpen(), false);
 });
 
@@ -154,12 +155,12 @@ test("campus filtering happens after the Future year limit and skips empty years
   const oneEmptyYear = { ...periods, [current]: { ...periods[current], [oYear]: [] } };
   const mockO = mockForm(oneEmptyYear, { emptyMessage: false });
   assert.deepEqual(await discoverCurrentAndFutureTerms(mockO.form, "UBC-O"),
-    [target("UBC-O", winter), target("UBC-O", term2)]);
+    [target("UBC-O", winter)]);
   assert.deepEqual(mockO.visited, [current, `${current} / ${oYear}`, future, `${future} / ${oYear}`]);
 
   const mockV = mockForm(periods, { backButton: false });
   assert.deepEqual(await discoverCurrentAndFutureTerms(mockV.form, "UBC-V"),
-    [target("UBC-V", winter), target("UBC-V", term1), target("UBC-V", "2027 Summer Session"),
+    [target("UBC-V", winter), target("UBC-V", term1), target("UBC-V", "2026 Summer Session"),
       target("UBC-V", "2026 Summer Term 2"), target("UBC-V", term2)]);
   assert.deepEqual(mockV.visited, [
     current, `${current} / ${vYear}`, current, `${current} / ${previousVYear}`, future, `${future} / ${vYear}`,

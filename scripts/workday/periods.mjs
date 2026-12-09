@@ -1,6 +1,6 @@
 const CATEGORIES = [
-  { name: "Current Periods", yearLimit: Infinity },
-  { name: "Future Periods", yearLimit: 2 },
+  { name: "Current Periods", yearLimit: Infinity, termLimit: Infinity },
+  { name: "Future Periods", yearLimit: 2, termLimit: 1 },
 ];
 const FIELD = { name: "Start Date within", exact: true };
 const MENU = ':is([role="menu"], [role="listbox"], [role="tree"], [data-automation-id="promptMenu"])';
@@ -169,14 +169,14 @@ export async function discoverCurrentAndFutureTerms(form, campus) {
   const input = form.frame.getByRole("textbox", FIELD);
   const popup = form.frame.locator(POPUP).last();
   const entries = [];
-  for (const { name, yearLimit } of CATEGORIES) {
+  for (const { name, yearLimit, termLimit } of CATEGORIES) {
     try {
       await openCategory(form, input, popup, name);
       const years = await collectPeriodEntries(popup, "years", name, yearLimit);
       const matchingYears = years.filter(year => campus === "all" || year.includes(campus));
       for (const [index, year] of matchingYears.entries()) {
         await openAcademicYear(popup, year);
-        entries.push(...await collectPeriodEntries(popup, "terms", year));
+        entries.push(...await collectPeriodEntries(popup, "terms", year, termLimit));
         if (index === matchingYears.length - 1) break;
         const back = backControl(popup, year);
         const returned = await back.isVisible() && await back.click({ timeout: 5000 }).then(() => true, () => false);
