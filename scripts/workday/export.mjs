@@ -13,6 +13,7 @@ import { makeReport, sectionKey } from "./parse.mjs";
 import { CwlLoginError, submitCwlLogin } from "./login.mjs";
 import { CredentialsConfigError, readLocalCredentials, resolveCredentials } from "./credentials.mjs";
 import { SubjectExportError, collectSubjects, discoverSubjects, selectSubject } from "./subjects.mjs";
+import { pruneOldExports, removeIfPresent, slugifyTerm } from "./retention.mjs";
 
 const ROOT = '[data-automation-id="faceted_search_result"]';
 const WORKDAY_ORIGIN = "https://wd10.myworkday.com";
@@ -42,7 +43,8 @@ export function optionsFromArgs(args) {
   };
   return { ...values, term: values.term.trim(), maxBatches: positive(values["max-batches"], "--max-batches"),
     limit: values.limit === undefined ? Infinity : positive(values.limit, "--limit"),
-    output: resolve(values.output ?? `data/workday-exports/${values.campus}-${Date.now()}.json`),
+    usesDefaultOutput: values.output === undefined,
+    output: resolve(values.output ?? `data/workday-exports/${values.campus}-${slugifyTerm(values.term)}-${Date.now()}.json`),
   };
 }
 
@@ -158,6 +160,19 @@ async function save(file, report) {
   await rename(temporary, file);
 }
 
+export async function saveFinalReport(options, report) {
+  await save(options.output, report);
+  if (report.complete !== true) return;
+
+  await removeIfPresent(`${options.output}.partial.json`);
+  if (options.usesDefaultOutput === true) {
+    const removed = await pruneOldExports({
+      dir: dirname(options.output), campus: options.campus, term: options.term, keep: 2, keepFile: options.output,
+    });
+    if (removed.length) console.log(`已删除 ${removed.length} 个较早的导出文件。`);
+  }
+}
+
 export async function collect(result, options, onCheckpoint = async () => {}) {
   const unique = new Map(); let expected = null; let reason = "max-batches"; let stalled = 0;
   for (let batch = 0; batch < options.maxBatches; batch++) {
@@ -242,7 +257,7 @@ export async function main(args = process.argv.slice(2)) {
     const report = makeReport(captured.rows, options, captured.expectedTotal, captured.reason, result.bounds);
     if (captured.partitions) report.partitions = captured.partitions;
     if (captured.reason !== "complete") { report.complete = false; report.captureComplete = false; }
-    await save(options.output, report);
+    await saveFinalReport(options, report);
     console.log(`导出完成：${options.output}\n班次 ${report.capturedSectionCount}/${report.expectedSectionCount}，课程 ${report.catalog.courses.length}。\n完整性：${report.complete ? "完整（限本次查询范围）" : "不完整，请检查 stopReason 和 issues"}`);
     if (!report.complete) process.exitCode = 2;
   } catch (error) {
