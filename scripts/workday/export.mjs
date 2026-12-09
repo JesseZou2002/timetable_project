@@ -183,18 +183,29 @@ async function openForm(page, entry) {
 export async function submitForm(form) {
   const ok = form.locator.getByRole("button", { name: "OK", exact: true });
   const validationError = form.locator.getByText(/^(?:\d+\s+)?Errors?\s*:/i).filter({ visible: true }).first();
+  const timeout = 8000;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (!await form.locator.isVisible()) return;
-    await ok.click({ timeout: 5000 });
     try {
-      await form.locator.waitFor({ state: "hidden", timeout: 2000 });
-      return;
+      await ok.click({ timeout: 5000 });
     } catch (error) {
+      // A previous click can finish navigating while the retry is locating OK.
+      if (!await form.locator.isVisible().catch(() => false)) return;
+      throw error;
+    }
+
+    try {
+      const closed = await Promise.race([
+        form.locator.waitFor({ state: "hidden", timeout }).then(() => true),
+        validationError.waitFor({ state: "visible", timeout }).then(() => false),
+      ]);
+      if (closed) return;
+    } catch (error) {
+      if (!await form.locator.isVisible().catch(() => false)) return;
       if (!(error instanceof errors.TimeoutError)) throw error;
+      if (!await validationError.isVisible()) continue;
     }
-    if (await validationError.isVisible()) {
-      throw new ExportError("Workday 的 Find Course Sections 弹窗显示验证错误（Errors:）。请检查学期和课程层级选择。");
-    }
+    throw new ExportError("Workday 的 Find Course Sections 弹窗显示验证错误（Errors:）。请检查学期和课程层级选择。");
   }
   if (await form.locator.isVisible()) throw new ExportError("点击 OK 3 次后，Find Course Sections 弹窗仍未关闭。");
 }

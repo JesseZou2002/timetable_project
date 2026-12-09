@@ -259,14 +259,19 @@ test("zero-result pages finish as soon as the result count renders", async () =>
   assert.equal(reads, 2);
 });
 
-function mockSubmission({ closesAfter = Infinity, hasError = false } = {}) {
+function mockSubmission({ closesAfter = Infinity, hasError = false, failsOnClick } = {}) {
   let clicks = 0;
   let waits = 0;
   const locator = {
     getByRole(role, options) {
       assert.equal(role, "button");
       assert.deepEqual(options, { name: "OK", exact: true });
-      return { async click() { clicks++; } };
+      return {
+        async click(options) {
+          assert.deepEqual(options, { timeout: 5000 });
+          if (++clicks === failsOnClick) throw new errors.TimeoutError("OK is no longer available");
+        },
+      };
     },
     getByText(text) {
       assert.match("Errors:", text);
@@ -274,12 +279,17 @@ function mockSubmission({ closesAfter = Infinity, hasError = false } = {}) {
         filter(options) { assert.deepEqual(options, { visible: true }); return this; },
         first() { return this; },
         async isVisible() { return hasError && clicks > 0; },
+        async waitFor(options) {
+          assert.deepEqual(options, { state: "visible", timeout: 8000 });
+          if (!await this.isVisible()) throw new errors.TimeoutError("No validation error");
+        },
       };
     },
     async isVisible() { return clicks < closesAfter; },
     async waitFor(options) {
-      assert.deepEqual(options, { state: "hidden", timeout: 2000 });
+      assert.deepEqual(options, { state: "hidden", timeout: 8000 });
       waits++;
+      if (hasError) return new Promise(() => {});
       if (await this.isVisible()) throw new errors.TimeoutError("Dialog is still visible");
     },
   };
@@ -291,6 +301,16 @@ test("form submission retries OK if the first click only moves focus", async () 
   await submitForm(mock.form);
   assert.equal(mock.clicks(), 2);
   assert.equal(mock.waits(), 2);
+});
+
+test("form submission succeeds if navigation closes the dialog during the OK retry", async () => {
+  const mock = mockSubmission({ closesAfter: 2, failsOnClick: 2 });
+  await submitForm(mock.form);
+  assert.equal(mock.clicks(), 2);
+  assert.equal(mock.waits(), 1);
+
+  const stillOpen = mockSubmission({ failsOnClick: 2 });
+  await assert.rejects(submitForm(stillOpen.form), errors.TimeoutError);
 });
 
 test("form submission stops on a visible validation error", async () => {
