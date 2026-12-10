@@ -2,7 +2,7 @@
 
 [中文](./README.md) | English
 
-A TypeScript implementation of the [API contract](./API.md) and [data model](./src/models/domain.ts). It includes a [service with 14 operations](./src/services/timetable.ts), [HTTP routes](./src/http/app.ts), [runtime validation](./src/services/validation.ts), conflict detection, and Workday link resolution.
+A TypeScript implementation of the [API contract](./API.en.md) and [data model](./src/models/domain.ts). It includes a [service with 14 operations](./src/services/timetable.ts), [HTTP routes](./src/http/app.ts), [runtime validation](./src/services/validation.ts), conflict detection, and Workday link resolution.
 
 The [React frontend](./web/App.tsx) uses TypeScript, Tailwind CSS, and a custom weekly calendar. You can search for courses, add or remove sections, manage multiple plans, and browse week by week. Overlapping classes appear side by side, with warnings for conflicts and separate listings for classes whose times are still to be announced. The app also links to Workday. Schedules are saved through the same-origin HTTP API and restored when you reload within the same session.
 
@@ -48,7 +48,7 @@ If `DATABASE_URL` is already set in your terminal, you can start the server with
 
 The command syncs every subject in the Workday catalog by default. To select subjects, run `npm run sync:requirements -- --subjects CPSC_V,MATH_V --subjects COSC_O`. Include the campus suffix in each subject code. If one subject fails, the command continues with the others and exits with a nonzero status.
 
-The public endpoint `GET /api/v1/requirements/CPSC_V%20320` returns the course's requirements along with available records for its direct prerequisites and credit exclusions. See the [API contract](./API.md#51-学期与课程查询).
+The public endpoint `GET /api/v1/requirements/CPSC_V%20320` returns the course's requirements along with available records for its direct prerequisites and credit exclusions. See the [API contract](./API.en.md#51-term-and-course-queries).
 
 ## Workday sign-in and CWL identity
 

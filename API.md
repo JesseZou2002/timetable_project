@@ -1,5 +1,7 @@
 # Timetable Planner API 设计文档
 
+中文 | [English](./API.en.md)
+
 版本：0.1.0（设计草案）  
 日期：2026-11-07  
 需求来源：[分享会话](https://chatgpt.com/share/6aef9b54-a914-83e8-8252-816b452d4780)
