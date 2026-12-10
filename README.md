@@ -1,8 +1,12 @@
 # Timetable Planner
 
+中文 | [English](./README.en.md)
+
 基于 [API 契约](./API.md) 和 [数据模型](./src/models/domain.ts) 实现的 TypeScript API。包含 14 个操作的 [service](./src/services/timetable.ts)、[HTTP 路由](./src/http/app.ts)、[运行时校验](./src/services/validation.ts)、冲突检测和 Workday 链接解析。
 
 [React 前端](./web/App.tsx) 使用 TypeScript、Tailwind CSS 和自定义周日历，支持课程搜索、添加和移除 Section、多个方案、逐周浏览、重叠课程并排展示、冲突提示、时间待定课程和 Workday 外链。页面通过同源 HTTP API 保存课表，刷新后可恢复同一会话的数据。
+
+点击页眉的 `EN | 中文` 可即时切换界面语言，刷新后仍会保留所选语言。首次访问默认显示英文，中英文界面文案集中在 [`web/locales/messages.json`](./web/locales/messages.json)。
 
 左侧每门课程按 Lecture、Lab、Tutorial 等类型分组，可分别折叠或展开。点击加号选中，再点击勾选按钮即可取消并移出课表。前端同一门课程每种类型只选一个 Section，选择同类型的新班次会替换旧班次，其他类型和其他课程保持选中；底层 API 仍保留多选能力以支持方案比较。旧课表若已有同类型的多个 Section，在主动选择新的 Section 时清理其余同类型选项。
 

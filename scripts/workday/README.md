@@ -1,5 +1,7 @@
 # Workday 课程导出脚本
 
+中文 | [English](./README.en.md)
+
 ## 大查询停在 2000 条时
 
 若文件显示 `stopReason: "no-new-results"`、`capturedSectionCount: 2000`，而预计数量更大，表示滚动后连续三批没有新增卡片；不是课程解析的 `issues` 使脚本停止。该现象疑似单次大查询的加载上限，单纯提高 `--max-batches` 无法解决。
