@@ -48,7 +48,8 @@ export async function importWorkdayExport(
         INSERT INTO courses (id, code, subject, number, title, description, credits)
         VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT (id) DO UPDATE SET code = EXCLUDED.code, subject = EXCLUDED.subject,
-          number = EXCLUDED.number, title = EXCLUDED.title, description = EXCLUDED.description,
+          number = EXCLUDED.number, title = EXCLUDED.title,
+          description = COALESCE(EXCLUDED.description, courses.description),
           credits = EXCLUDED.credits
       `, [course.id, course.code, course.subject, course.number, course.title, course.description, course.credits]);
     }

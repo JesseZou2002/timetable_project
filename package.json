@@ -11,7 +11,8 @@
     "test": "npm run build && node --test tests/*.test.mjs",
     "export:workday": "node scripts/workday/export.mjs",
     "db:init": "npm run build && node scripts/workday/import.mjs --init-only",
-    "import:workday": "npm run build && node scripts/workday/import.mjs"
+    "import:workday": "npm run build && node scripts/workday/import.mjs",
+    "sync:requirements": "npm run build && node scripts/calendar/sync-requirements.mjs"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

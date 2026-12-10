@@ -30,12 +30,21 @@ docker compose up -d
 Copy-Item .env.example .env
 npm.cmd run db:init
 npm.cmd run import:workday
+npm.cmd run sync:requirements
 node --env-file=.env dist/server.js
 ```
 
 默认从 `data/workday-exports/` 选择每个校区和学期时间戳最新的主 JSON，跳过未完成的导出。用 `npm.cmd run import:workday -- --dir "path/to/exports"` 指定目录，或用 `npm.cmd run import:workday -- --file "path/to/export.json"` 指定文件。`--allow-incomplete` 可导入部分或测试数据。每次导入都会替换该学期原有的班次。
 
 若已在终端设置 `DATABASE_URL`，也可用 `npm.cmd start` 启动。服务启动时加载 PostgreSQL 课程目录，重新导入后重启即可看到更新。
+
+### UBC Academic Calendar 先修要求
+
+`npm run sync:requirements` 从 UBC Academic Calendar 同步课程先修要求和学分互斥，并补齐 PostgreSQL 课程目录中的课程简介。再次导入缺少简介的 Workday 数据时会保留已同步的简介。服务重启后，课程目录接口会显示更新的简介。
+
+默认同步 Workday 课程目录中的所有学科。可用 `npm run sync:requirements -- --subjects CPSC_V,MATH_V --subjects COSC_O` 指定学科，学科代码需包含校区后缀。某个学科同步失败时，其余学科仍会继续，命令最终以非零状态退出。
+
+公开接口 `GET /api/v1/requirements/CPSC_V%20320` 返回该课程的要求，以及已同步的直接先修和学分互斥课程。详见 [API 契约](./API.md#51-学期与课程查询)。
 
 ## Workday 登录与 CWL 身份
 

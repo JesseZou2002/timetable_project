@@ -1,5 +1,5 @@
 export interface QueryExecutor {
-  query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
+  query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }>;
 }
 
 export interface TransactionClient extends QueryExecutor {

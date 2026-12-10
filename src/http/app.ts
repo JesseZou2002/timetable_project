@@ -1,9 +1,11 @@
 import type {
   AddScheduleItemRequest, CreateScheduleRequest, DeleteScheduleQuery, ListCoursesQuery,
   ListSchedulesQuery, ListSectionsQuery, ListTermsQuery,
-  UpdateScheduleItemRequest, UpdateScheduleRequest, AuthStatus,
+  UpdateScheduleItemRequest, UpdateScheduleRequest, AuthStatus, CourseRequirementDetail,
 } from "../models/index.js";
+import type { RequirementsStore } from "../db/requirements-repository.js";
 import type { SessionRecord, SessionStore } from "../db/session-store.js";
+import { normalizeCourseCode } from "../services/calendar-parser.js";
 import { createTimetableApi } from "../services/timetable.js";
 import { createMemoryStorage } from "../services/storage.js";
 import { errorStatus, fail, TimetableError } from "../services/errors.js";
@@ -22,6 +24,7 @@ export interface HttpAppOptions {
   now?: () => number;
   sessionStore?: SessionStore;
   sessionTtlSeconds?: number;
+  requirementsStore?: RequirementsStore;
 }
 
 function json(value: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -109,9 +112,13 @@ export function createHttpApp(options: HttpAppOptions): (request: Request) => Pr
       const cookie = request.headers.get("cookie")?.split(";").map(value => value.trim()).find(value => value.startsWith(`${SESSION_COOKIE}=`));
       const token = cookie?.slice(SESSION_COOKIE.length + 1);
       const method = request.method;
+      const path = url.pathname;
+      const requirementPath = /^\/api\/v1\/requirements\/([^/]+)$/.exec(path);
+      if (requirementPath && method !== "GET") {
+        return json({ error: { code: "BAD_REQUEST", message: "方法不支持。", details: {} } }, 405, { Allow: "GET" });
+      }
       const write = ["POST", "PATCH", "DELETE", "PUT"].includes(method);
       if (write && request.headers.get("origin") !== origin) fail("ORIGIN_NOT_ALLOWED", "写请求的 Origin 与本站不一致。");
-      const path = url.pathname;
 
       if (path === "/api/v1/auth/status") {
         if (method !== "GET") return json({ error: { code: "BAD_REQUEST", message: "方法不支持。", details: {} } }, 405, { Allow: "GET" });
@@ -149,6 +156,19 @@ export function createHttpApp(options: HttpAppOptions): (request: Request) => Pr
       const decoded = (value: string): string => {
         try { return decodeURIComponent(value); } catch { return fail("BAD_REQUEST", "资源 ID 编码无效。"); }
       };
+      if (requirementPath) {
+        noQuery();
+        const code = normalizeCourseCode(decoded(requirementPath[1]!));
+        const store = options.requirementsStore;
+        const requirement = await store?.getByCode(code);
+        if (!store || !requirement) fail("COURSE_NOT_FOUND", "未找到该课程的先修要求数据。");
+        const records = await store.getByCodes([...requirement.prerequisites, ...requirement.exclusions]);
+        const data: CourseRequirementDetail = {
+          requirement,
+          related: Object.fromEntries(records.map(record => [record.code, record])),
+        };
+        return json({ data });
+      }
       let match: RegExpExecArray | null;
       let allowed: string | undefined;
       if (path === "/api/v1/terms") {

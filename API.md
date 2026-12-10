@@ -173,6 +173,7 @@ Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial �
 | GET | `/courses` | 在学期内搜索课程 | 200 |
 | GET | `/courses/{courseId}` | 课程详情 | 200 |
 | GET | `/courses/{courseId}/sections` | 查询开课 Section | 200 |
+| GET | `/requirements/{code}` | 查询先修要求和学分互斥 | 200 |
 | GET | `/sections/{sectionId}` | Section 详情 | 200 |
 | GET | `/sections/{sectionId}/workday-link` | 获取可打开的 Workday 链接 | 200 |
 | GET | `/schedules` | 查询当前所有者的课表 | 200 |
@@ -210,6 +211,10 @@ Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial �
 **GET `/courses/{courseId}`**：返回 `{ data: Course }`；不存在返回 404。
 
 **GET `/courses/{courseId}/sections`**：必填 `termId`；可选 `component`（使用模型中的枚举）和分页；按 `component`、`code`、ID 排序，返回 Section 列表。课程或学期不存在返回 404；课程存在但该学期不开课返回空列表。
+
+**GET `/requirements/{code}`**：接受含校区后缀的课程代码，例如 `GET /api/v1/requirements/CPSC_V%20320`。无需会话，查询参数返回 400，其他方法返回 405（`Allow: GET`）。数据由 `npm run sync:requirements` 从 UBC Academic Calendar 写入 PostgreSQL。课程要求查无记录或未配置 PostgreSQL 时返回 404（`COURSE_NOT_FOUND`）。
+
+成功时返回 `{ data: { requirement, related } }`，类型见 [CourseRequirementDetail](./src/models/requirements.ts)。`requirement` 包含课程简介、先修原文（`prereqText`）、递归表达式（`prereqExpr`，节点类型为 `course`、`and` 或 `or`）、先修代码（`prerequisites`）、学分互斥原文及代码（`exclusionText`、`exclusions`），以及 UTC 同步时间（`updatedAt`）。`related` 以课程代码为键，只包含已同步的直接先修或学分互斥课程。
 
 **GET `/sections/{sectionId}`**：返回 `{ data: Section }`；不存在返回 404。Section 的教师、时间、地点和链接均来自目录，客户端不能通过课表编辑请求改写。
 

@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createHttpApp } from "./http/app.js";
 import { sampleCatalog } from "./data/sample-catalog.js";
 import { serveFrontend } from "./http/static.js";
-import { createDbPool, createPostgresSessionStore, ensureSchema, loadCatalogFromDb } from "./db/index.js";
+import { createDbPool, createPostgresRequirementsStore, createPostgresSessionStore, ensureSchema, loadCatalogFromDb } from "./db/index.js";
 
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be an integer between 1 and 65535");
@@ -23,7 +23,11 @@ if (pool) {
   }
 }
 const app = pool
-  ? createHttpApp({ catalog, origin, sessionStore: createPostgresSessionStore(pool, catalog) })
+  ? createHttpApp({
+    catalog, origin,
+    sessionStore: createPostgresSessionStore(pool, catalog),
+    requirementsStore: createPostgresRequirementsStore(pool),
+  })
   : createHttpApp({ catalog, origin });
 
 const server = createServer(async (incoming, outgoing) => {

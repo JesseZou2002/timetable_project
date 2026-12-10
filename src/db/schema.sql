@@ -22,6 +22,24 @@ CREATE TABLE IF NOT EXISTS courses (
 CREATE INDEX IF NOT EXISTS courses_subject_number_idx ON courses (subject, number);
 CREATE INDEX IF NOT EXISTS courses_code_idx ON courses (code);
 
+CREATE TABLE IF NOT EXISTS course_requirements (
+  code TEXT PRIMARY KEY,
+  subject TEXT NOT NULL,
+  number TEXT NOT NULL,
+  title TEXT NOT NULL,
+  credits TEXT,
+  description TEXT,
+  prereq_text TEXT,
+  prereq_expr JSONB,
+  prerequisites JSONB NOT NULL DEFAULT '[]'::jsonb,
+  exclusion_text TEXT,
+  exclusions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS course_requirements_subject_number_idx ON course_requirements (subject, number);
+
+
 CREATE TABLE IF NOT EXISTS sections (
   id TEXT PRIMARY KEY,
   course_id TEXT NOT NULL REFERENCES courses (id) ON DELETE CASCADE,
