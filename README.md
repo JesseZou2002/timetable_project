@@ -2,7 +2,7 @@
 
 中文 | [English](./README.en.md)
 
-基于 [API 契约](./API.md) 和 [数据模型](./src/models/domain.ts) 实现的 TypeScript API。包含 14 个操作的 [service](./src/services/timetable.ts)、[HTTP 路由](./src/http/app.ts)、[运行时校验](./src/services/validation.ts)、冲突检测和 Workday 链接解析。
+基于 [API 要求](./API.md) 和 [数据模型](./src/models/domain.ts) 实现的 TypeScript API。包含 14 个操作的 [service](./src/services/timetable.ts)、[HTTP 路由](./src/http/app.ts)、[运行时校验](./src/services/validation.ts)、冲突检测和 Workday 链接解析。
 
 [React 前端](./web/App.tsx) 使用 TypeScript、Tailwind CSS 和自定义周日历，支持课程搜索、添加和移除 Section、多个方案、逐周浏览、重叠课程并排展示、冲突提示、时间待定课程和 Workday 外链。页面通过同源 HTTP API 保存课表，刷新后可恢复同一会话的数据。
 
