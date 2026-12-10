@@ -9,7 +9,9 @@
     "dev": "vite --host 127.0.0.1",
     "start": "node dist/server.js",
     "test": "npm run build && node --test tests/*.test.mjs",
-    "export:workday": "node scripts/workday/export.mjs"
+    "export:workday": "node scripts/workday/export.mjs",
+    "db:init": "npm run build && node scripts/workday/import.mjs --init-only",
+    "import:workday": "npm run build && node scripts/workday/import.mjs"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

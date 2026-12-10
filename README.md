@@ -6,7 +6,7 @@
 
 左侧每门课程按 Lecture、Lab、Tutorial 等类型分组，可分别折叠或展开。点击加号选中，再点击勾选按钮即可取消并移出课表。前端同一门课程每种类型只选一个 Section，选择同类型的新班次会替换旧班次，其他类型和其他课程保持选中；底层 API 仍保留多选能力以支持方案比较。旧课表若已有同类型的多个 Section，在主动选择新的 Section 时清理其余同类型选项。
 
-课程目录目前使用 [虚构测试数据](./src/data/sample-catalog.ts)，不代表 UBC 实际开课、教师或注册状态。所有演示课程的 Workday 链接均降级到首页。
+未设置 `DATABASE_URL` 时，课程目录使用 [虚构测试数据](./src/data/sample-catalog.ts)。设置后，服务从 PostgreSQL 加载已导入的 Workday 课程。
 
 ## 课程数据获取
 
@@ -15,6 +15,27 @@
 JSON 默认保存到 `data/workday-exports/`，供后续导入。完整导出后，每个校区和学期最多保留两份。不完整的导出保留检查点和现有备份。
 
 运行命令和参数详见 [scripts/workday/README.md](./scripts/workday/README.md)。
+
+### PostgreSQL 课程目录
+
+在项目根目录启动本地数据库。Compose 将 PostgreSQL 绑定到 `127.0.0.1:5432`，并用命名卷保存课程数据。
+
+```sh
+docker compose up -d
+```
+
+在 PowerShell 中复制配置并初始化数据库。导入命令会读取项目根目录的 `.env`，也可以在当前终端设置 `$env:DATABASE_URL = 'postgres://timetable:timetable@127.0.0.1:5432/timetable'`。若修改 Compose 的用户名、密码或数据库名，请同步更新连接地址。
+
+```powershell
+Copy-Item .env.example .env
+npm.cmd run db:init
+npm.cmd run import:workday
+node --env-file=.env dist/server.js
+```
+
+默认从 `data/workday-exports/` 选择每个校区和学期时间戳最新的主 JSON，跳过未完成的导出。用 `npm.cmd run import:workday -- --dir "path/to/exports"` 指定目录，或用 `npm.cmd run import:workday -- --file "path/to/export.json"` 指定文件。`--allow-incomplete` 可导入部分或测试数据。每次导入都会替换该学期原有的班次。
+
+若已在终端设置 `DATABASE_URL`，也可用 `npm.cmd start` 启动。服务启动时加载 PostgreSQL 课程目录，重新导入后重启即可看到更新。
 
 ## Workday 登录与 CWL 身份
 

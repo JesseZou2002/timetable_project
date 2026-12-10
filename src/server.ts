@@ -2,11 +2,27 @@ import { createServer } from "node:http";
 import { createHttpApp } from "./http/app.js";
 import { sampleCatalog } from "./data/sample-catalog.js";
 import { serveFrontend } from "./http/static.js";
+import { createDbPool, ensureSchema, loadCatalogFromDb } from "./db/index.js";
 
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be an integer between 1 and 65535");
 const origin = process.env.APP_ORIGIN ?? `http://127.0.0.1:${port}`;
-const app = createHttpApp({ catalog: sampleCatalog, origin });
+const connectionString = process.env.DATABASE_URL;
+const pool = connectionString ? createDbPool(connectionString) : undefined;
+let catalog = sampleCatalog;
+if (pool) {
+  try {
+    await ensureSchema(pool);
+    catalog = await loadCatalogFromDb(pool);
+  } catch {
+    await pool.end();
+    throw new Error("Could not load the PostgreSQL catalog. Check the database, DATABASE_URL, and catalog data.");
+  }
+  if (catalog.terms.length === 0) {
+    console.log("The PostgreSQL catalog is empty. Run npm run import:workday, then restart the app.");
+  }
+}
+const app = createHttpApp({ catalog, origin });
 
 const server = createServer(async (incoming, outgoing) => {
   try {
@@ -51,5 +67,25 @@ const server = createServer(async (incoming, outgoing) => {
 server.listen(port, "127.0.0.1", () => {
   console.log(`Timetable calendar: http://127.0.0.1:${port}/`);
   console.log(`Timetable API listening at http://127.0.0.1:${port}/api/v1`);
-  console.log("Using fictional sample courses and temporary, session-isolated memory storage.");
+  if (pool) console.log("Using PostgreSQL course catalog from DATABASE_URL.");
+  else console.log("Using fictional sample courses and temporary, session-isolated memory storage.");
 });
+
+if (pool) {
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    server.close(async error => {
+      try {
+        await pool.end();
+        if (error) throw error;
+      } catch {
+        console.error("Could not shut down the HTTP server and PostgreSQL pool cleanly.");
+        process.exitCode = 1;
+      }
+    });
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
