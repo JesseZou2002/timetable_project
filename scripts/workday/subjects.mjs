@@ -1,3 +1,4 @@
+import { errors } from "playwright";
 import { readResults } from "./dom.mjs";
 import { sectionKey } from "./parse.mjs";
 
@@ -6,8 +7,12 @@ const MENU = { name: "Search Results, Options Expanded", exact: true };
 
 export class SubjectExportError extends Error {}
 
-async function searchSubjects(input, label) {
+async function closeSubjectMenu(input) {
   await input.dispatchEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27 });
+}
+
+async function searchSubjects(input, label) {
+  await closeSubjectMenu(input);
   await input.fill(label);
   // This Workday prompt still uses the legacy keyCode/which fields.
   await input.dispatchEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
@@ -44,7 +49,7 @@ export async function discoverSubjects(frame, campus) {
     if (total !== null && found.size === total) {
       const subjects = [...found.values()].sort((a, b) => a.position - b.position).map(({ label, id }) => ({ label, id }));
       if (new Set(subjects.map(item => item.id)).size !== total) throw new SubjectExportError("Course Subject 标识重复，无法安全分组。");
-      await input.dispatchEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27 });
+      await closeSubjectMenu(input);
       return subjects;
     }
     stalled = found.size === before ? stalled + 1 : 0;
@@ -55,6 +60,34 @@ export async function discoverSubjects(frame, campus) {
     await pause(150);
   }
   throw new SubjectExportError(`Course Subject 枚举不完整：${found.size}/${total ?? "未知"}，已停止。`);
+}
+
+export async function findRequestedSubjects(frame, requestedCodes) {
+  const input = frame.getByRole("group", { name: "Course Subject", exact: true }).last().getByRole("textbox");
+  const menu = frame.getByRole("menu", MENU);
+  const empty = menu.getByText(/^(?:0 item\(s\)|no (?:items|options|results)(?: to display| available| found)?\.?)$/i);
+  const found = [];
+  for (const code of requestedCodes) {
+    // The codes have already been validated by the CLI.
+    const name = new RegExp(`\\b${code}\\b`);
+    const option = menu.getByRole("menuitemradio", { name }).filter({ visible: true });
+    try {
+      await searchSubjects(input, code);
+      await option.or(empty).first().waitFor({ state: "visible", timeout: 30000 });
+      const count = await option.count();
+      if (!count) throw new SubjectExportError(`未在 Course Subject 中找到学科：${code}`);
+      if (count !== 1) throw new SubjectExportError(`Course Subject 中有多个选项匹配学科：${code}`);
+      const { label, id } = await option.evaluate(node => ({ label: node.getAttribute("aria-label"), id: node.id }));
+      if (!label || !name.test(label) || !id) throw new SubjectExportError(`无法读取 Course Subject 学科选项：${code}`);
+      found.push({ label, id });
+    } catch (error) {
+      if (error instanceof errors.TimeoutError) throw new SubjectExportError(`未在 Course Subject 中找到学科：${code}`);
+      throw error;
+    } finally {
+      await closeSubjectMenu(input);
+    }
+  }
+  return found;
 }
 
 async function changeFilter(result, action) {
@@ -124,6 +157,7 @@ export async function selectSubject(result, subject) {
 /** Merge by Workday reference; totals of individual groups must also agree. */
 export async function collectSubjects(subjects, expectedTotal, options, fetchSubject, checkpoint = async () => {}) {
   const unique = new Map(); const partitions = [];
+  const isSubset = expectedTotal === null;
   let reason = "subject-count-mismatch";
   for (const subject of subjects) {
     const captured = await fetchSubject(subject, async rows => {
@@ -132,16 +166,20 @@ export async function collectSubjects(subjects, expectedTotal, options, fetchSub
     }, Math.max(1, options.limit - unique.size));
     for (const row of captured.rows) unique.set(sectionKey(row), row);
     partitions.push({ subject: subject.label ?? subject, subjectReference: subject.id ?? null, expectedSectionCount: captured.expectedTotal, capturedSectionCount: captured.rows.length, stopReason: captured.reason });
-    if (unique.size > expectedTotal) { reason = "count-mismatch"; break; }
+    if (!isSubset && unique.size > expectedTotal) { reason = "count-mismatch"; break; }
     if (captured.reason !== "complete" || captured.rows.length !== captured.expectedTotal) {
-      reason = captured.reason === "requested-limit" ? "requested-limit" : "subject-incomplete";
+      reason = !isSubset && captured.reason === "requested-limit" ? "requested-limit" : "subject-incomplete";
       break;
     }
-    if (unique.size === expectedTotal) { reason = "complete"; break; }
+    if (isSubset ? partitions.length === subjects.length : unique.size === expectedTotal) {
+      reason = "complete";
+      break;
+    }
     if (unique.size >= options.limit) { reason = "requested-limit"; break; }
     await checkpoint([...unique.values()], expectedTotal, "in-progress", partitions);
   }
   const rows = [...unique.values()];
+  if (isSubset && reason === "complete") expectedTotal = rows.length;
   await checkpoint(rows, expectedTotal, reason, partitions);
   return { rows, expectedTotal, reason, partitions };
 }

@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { basename, resolve } from "node:path";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
 import { errors } from "playwright";
 import { makeReport, normalizeRows, parseMeeting, parseTime, resultCount } from "../scripts/workday/parse.mjs";
-import { academicLevels, collect, defaultOutputPath, ExportError, locatorInWorkday, optionsFromArgs, safeExportError, selectPrompt, submitForm, waitForCourseResults } from "../scripts/workday/export.mjs";
+import { academicLevels, collect, defaultOutputPath, ExportError, locatorInWorkday, optionsFromArgs, safeExportError, saveFinalReport, selectPrompt, submitForm, waitForCourseResults } from "../scripts/workday/export.mjs";
 import { advanceResults, readResults } from "../scripts/workday/dom.mjs";
+import { selectLatestExports } from "../scripts/workday/import.mjs";
 import { catalogSchema } from "../dist/services/validation.js";
 
 const options = { term: "2026-27 Winter Term 1", campus: "UBC-V", level: "Undergraduate", startDate: "2026-09-08", endDate: "2026-12-07", timestamp: "2026-11-07T00:00:00Z" };
@@ -94,6 +97,45 @@ test("CLI defaults to automatic term discovery and reserves --output for explici
   assert.throws(() => optionsFromArgs([]), ExportError);
   assert.throws(() => optionsFromArgs([...campusArgs, "--term", "  "]), ExportError);
   assert.throws(() => optionsFromArgs([...campusArgs, "--term", `${options.term} (UBC-V)`]), ExportError);
+});
+
+test("CLI normalizes and deduplicates requested subjects and checks campus suffixes", () => {
+  const args = ["--campus", "UBC-V"];
+  assert.equal(optionsFromArgs(args).subjects, undefined);
+  assert.deepEqual(optionsFromArgs([...args, "--subjects", " cpsc_v , MATH_V,CPSC_V , a2_v "]).subjects,
+    ["CPSC_V", "MATH_V", "A2_V"]);
+  assert.deepEqual(optionsFromArgs(["--campus", "UBC-O", "--subjects", "COSC_O"]).subjects, ["COSC_O"]);
+  assert.deepEqual(optionsFromArgs(["--campus", "all", "--subjects", "CPSC_V,COSC_O"]).subjects, ["CPSC_V", "COSC_O"]);
+  for (const invalid of ["", " ", "CPSC_V,", "CPSC_V,,MATH_V", "CPSC", "CPSC_X", "A_V", "9ABC_V"]) {
+    assert.throws(() => optionsFromArgs([...args, "--subjects", invalid]), { constructor: ExportError, message: /--subjects/ });
+  }
+  for (const [campus, code] of [["UBC-V", "COSC_O"], ["UBC-O", "CPSC_V"]]) {
+    assert.throws(() => optionsFromArgs(["--campus", campus, "--subjects", code]),
+      { constructor: ExportError, message: /与 --campus/ });
+  }
+});
+
+test("complete subset exports preserve full-term backups and remove their own checkpoint", async t => {
+  const parsed = optionsFromArgs(["--campus", options.campus, "--term", options.term, "--subjects", "ACAM_V"]);
+  assert.match(basename(parsed.output), /^UBC-V-2026-27-Winter-Term-1-\d+-subjects\.json$/);
+  const dir = await mkdtemp(join(tmpdir(), "workday-subject-export-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fullTermNames = [1, 2, 3].map(now => basename(defaultOutputPath(options.campus, options.term, now)));
+  const fullTermCheckpoint = `${fullTermNames[0]}.partial.json`;
+  const subsetName = basename(parsed.output);
+  const output = join(dir, subsetName);
+  const oldFiles = [...fullTermNames, fullTermCheckpoint];
+  await Promise.all([...oldFiles, `${subsetName}.partial.json`].map(name => writeFile(join(dir, name), "{}")));
+
+  const report = makeReport([row], parsed, 1, "complete", options);
+  assert.equal(report.complete, true);
+  assert.deepEqual(report.selection.subjects, ["ACAM_V"]);
+  assert.equal(Object.hasOwn(makeReport([row], options, 1, "complete", options).selection, "subjects"), false);
+
+  await saveFinalReport({ ...parsed, output }, report);
+  assert.deepEqual((await readdir(dir)).sort(), [...oldFiles, subsetName].sort());
+  assert.deepEqual(JSON.parse(await readFile(output, "utf8")), report);
+  assert.deepEqual(await selectLatestExports(dir), [join(dir, fullTermNames.at(-1))]);
 });
 
 test("the all-campus scope is available only in automatic term mode", () => {
