@@ -2,15 +2,12 @@ import type { CourseRequirement, PrereqExpr } from "../src/models/index.js";
 
 export interface ChoiceGroup {
   id: string;
-  label: string;
   courses: string[];
   optionLabels: string[];
 }
 
 export interface PrereqPath {
   index: number;
-  title: string;
-  summary: string;
   required: string[];
   choiceGroups: ChoiceGroup[];
 }
@@ -24,7 +21,7 @@ export interface ExpandableGraphState {
 
 type PrereqRole =
   | { role: "required" | "other-path" }
-  | { role: "choice"; choiceGroup: Pick<ChoiceGroup, "id" | "label"> };
+  | { role: "choice"; choiceGroup: Pick<ChoiceGroup, "id"> };
 
 export type RequirementEdge = { from: string; to: string; groupId?: string } & PrereqRole;
 
@@ -86,11 +83,10 @@ export function getDirectPrereqPaths(requirement: CourseRequirement): PrereqPath
       seen.add(key);
       const id = groupId(choiceGroups.length);
       choiceGroups.push({
-        id, label: `组${id} · 任选1`, courses: [...new Set(options.flatMap(references))], optionLabels,
+        id, courses: [...new Set(options.flatMap(references))], optionLabels,
       });
     }
-    const summary = [...required, ...choiceGroups.map(group => `任选1 (${group.optionLabels.join(" / ")})`)];
-    return { index, title: `方案 ${index + 1}`, summary: summary.join(" + ") || "无需前置先修课", required: [...required], choiceGroups };
+    return { index, required: [...required], choiceGroups };
   });
 }
 
@@ -104,9 +100,9 @@ function pathRoles(requirement: CourseRequirement, activeIndex: number): Map<str
       roles.set(code, { role: "other-path" });
     }
   }
-  for (const { id, label, courses } of active?.choiceGroups ?? []) {
+  for (const { id, courses } of active?.choiceGroups ?? []) {
     for (const code of courses) {
-      if (roles.get(code)?.role !== "choice") roles.set(code, { role: "choice", choiceGroup: { id, label } });
+      if (roles.get(code)?.role !== "choice") roles.set(code, { role: "choice", choiceGroup: { id } });
     }
   }
   for (const code of active?.required ?? []) roles.set(code, { role: "required" });

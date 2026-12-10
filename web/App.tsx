@@ -1,16 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Course, Schedule, Section, Term, WorkdayLink } from "../src/models/index.js";
-import { api, RequestError } from "./api.js";
-import { addDays, dayEvents, localToday, minutes, monday } from "./calendar.js";
+import { api } from "./api.js";
+import { addDays, dayEvents, formatWeekRange, localToday, minutes, monday, weekdayLabels } from "./calendar.js";
 import { toggleSection } from "./selection.js";
 import { AccountMenu } from "./AccountMenu.js";
 import { RequirementsModal } from "./RequirementsModal.js";
+import { LanguageSwitcher, useI18n } from "./I18nContext.js";
+import { translate } from "./i18n.js";
+import type { MessageKey } from "./i18n.js";
 
 const palette = ["#437562", "#677BB0", "#BD8550", "#9B6D9C", "#58858F"];
-const componentNames = { LECTURE: "Lecture", LAB: "Lab", TUTORIAL: "Tutorial", SEMINAR: "Seminar", OTHER: "Other" };
 const componentOrder: Section["component"][] = ["LECTURE", "LAB", "TUTORIAL", "SEMINAR", "OTHER"];
-const weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const defaultPlanName = translate("en", "plan.default");
+const sampleCourseKeys: Partial<Record<string, MessageKey>> = {
+  course_demo_320: "sample.courseA", course_demo_200: "sample.courseB",
+};
 
 function Icon({ name, className = "" }: { name: "calendar" | "search" | "plus" | "arrow" | "close" | "chevron" | "check"; className?: string }) {
   const paths = {
@@ -26,15 +31,19 @@ function Icon({ name, className = "" }: { name: "calendar" | "search" | "plus" |
 }
 
 function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+  const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { ref.current?.showModal(); }, []);
   return <dialog ref={ref} className="details-modal" onCancel={onClose} onClick={event => { if (event.target === event.currentTarget) onClose(); }} aria-labelledby="details-title">
-    <div className="flex items-center justify-between gap-4 mb-6"><h2 id="details-title" className="text-xl font-semibold">{title}</h2><button className="icon-button" onClick={onClose} aria-label="关闭详情"><Icon name="close" /></button></div>
+    <div className="flex items-center justify-between gap-4 mb-6"><h2 id="details-title" className="text-xl font-semibold">{title}</h2><button className="icon-button" onClick={onClose} aria-label={t("common.close")}><Icon name="close" /></button></div>
     {children}
   </dialog>;
 }
 
 export function App() {
+  const { locale, t, formatError } = useI18n();
+  const weekdays = weekdayLabels(locale);
+  const [storage, setStorage] = useState<"memory" | "postgres">();
   const [terms, setTerms] = useState<Term[]>([]);
   const [termId, setTermId] = useState("");
   const [courses, setCourses] = useState<Course[]>([]);
@@ -45,12 +54,12 @@ export function App() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ value: unknown } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [requirementsCourse, setRequirementsCourse] = useState<Course | null>(null);
   const [link, setLink] = useState<WorkdayLink | null>(null);
-  const [linkError, setLinkError] = useState("");
-  const [newPlan, setNewPlan] = useState(false);
+  const [linkError, setLinkError] = useState<{ value: unknown } | null>(null);
+  const [planAction, setPlanAction] = useState<"create" | "rename" | "delete" | null>(null);
   const [planName, setPlanName] = useState("");
 
   const term = terms.find(value => value.id === termId);
@@ -62,17 +71,22 @@ export function App() {
   const selectedCourse = selectedSection && courseMap.get(selectedSection.courseId);
   const today = term ? localToday(term.timezone) : "";
   const colorFor = (courseId: string) => palette[Math.max(0, courses.findIndex(c => c.id === courseId)) % palette.length]!;
-  const message = (err: unknown) => err instanceof RequestError && err.code === "SESSION_REQUIRED"
-    ? "会话已过期或服务已重启，请刷新页面重新开始。" : err instanceof Error ? err.message : "操作失败，请重试。";
+  const sampleTitleKey = (course: Course) => term?.dataSource === "sample" ? sampleCourseKeys[course.id] : undefined;
+  const courseTitle = (course: Course) => {
+    const key = sampleTitleKey(course);
+    return key ? t(key) : course.title;
+  };
+  const displayPlanName = (plan: Schedule) => plan.name === defaultPlanName ? t("plan.default") : plan.name;
+  const sectionComponent = (section: Section) => t(`section.component.${section.component}`);
 
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        await api.session();
+        const session = await api.session();
         const result = await api.terms();
-        if (active) { setTerms(result); setTermId(result[0]?.id ?? ""); if (!result.length) setLoading(false); }
-      } catch (err) { if (active) { setError(message(err)); setLoading(false); } }
+        if (active) { setStorage(session.data.storage); setTerms(result); setTermId(result[0]?.id ?? ""); if (!result.length) setLoading(false); }
+      } catch (err) { if (active) { setError({ value: err }); setLoading(false); } }
     })();
     return () => { active = false; };
   }, []);
@@ -80,60 +94,97 @@ export function App() {
   useEffect(() => {
     if (!termId) return;
     let active = true;
-    setLoading(true); setError(""); setSelectedId(null); setSearch("");
+    setLoading(true); setError(null); setSelectedId(null); setSearch("");
     (async () => {
       try {
         const [catalog, existing] = await Promise.all([api.courses(termId), api.schedules(termId)]);
         const allSections = (await Promise.all(catalog.map(course => api.sections(course.id, termId)))).flat();
-        const saved = existing.length ? existing : [(await api.create("Plan A", termId)).data];
+        const saved = existing.length ? existing : [(await api.create(defaultPlanName, termId)).data];
         if (!active) return;
         setCourses(catalog); setSections(allSections); setPlans(saved); setPlanId(saved[0]!.id);
         const currentTerm = terms.find(t => t.id === termId)!;
         const date = localToday(currentTerm.timezone);
         setWeek(monday(date >= currentTerm.startDate && date <= currentTerm.endDate ? date : currentTerm.startDate));
-      } catch (err) { if (active) setError(message(err)); }
+      } catch (err) { if (active) setError({ value: err }); }
       finally { if (active) setLoading(false); }
     })();
     return () => { active = false; };
   }, [termId, terms]);
 
   useEffect(() => {
-    setLink(null); setLinkError("");
+    setLink(null); setLinkError(null);
     if (!selectedSection) return;
     let active = true;
     api.link(selectedSection.id).then(result => { if (active) setLink(result.data); })
-      .catch(err => { if (active) setLinkError(message(err)); });
+      .catch(err => { if (active) setLinkError({ value: err }); });
     return () => { active = false; };
   }, [selectedSection]);
 
   async function mutate(operation: () => Promise<{ data: Schedule }>) {
-    if (busy) return;
-    setBusy(true); setError("");
+    if (busy) return false;
+    setBusy(true); setError(null);
     try {
       const result = await operation();
       setPlans(current => current.map(p => p.id === result.data.id ? result.data : p));
+      return true;
     } catch (err) {
-      setError(message(err));
+      setError({ value: err });
       // A multi-request cleanup can partially succeed before a network failure.
       // Re-read on any error to keep checkmarks consistent with saved data.
       if (schedule) {
         try { const fresh = await api.get(schedule.id); setPlans(current => current.map(p => p.id === fresh.data.id ? fresh.data : p)); }
         catch { /* Preserve the original error. */ }
       }
+      return false;
     } finally { setBusy(false); }
   }
 
   async function createPlan() {
     if (!planName.trim() || !term || busy) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(null);
     try {
       const result = await api.create(planName.trim(), term.id);
-      setPlans(current => [...current, result.data]); setPlanId(result.data.id); setNewPlan(false); setPlanName("");
-    } catch (err) { setError(message(err)); }
+      setPlans(current => [...current, result.data]); setPlanId(result.data.id); setPlanAction(null); setPlanName("");
+    } catch (err) { setError({ value: err }); }
     finally { setBusy(false); }
   }
 
-  const shownCourses = courses.filter(c => `${c.code} ${c.title}`.toLowerCase().includes(search.trim().toLowerCase()));
+  function openPlanAction(action: typeof planAction) {
+    setPlanName(action === "rename" && schedule ? displayPlanName(schedule) : "");
+    setPlanAction(action);
+  }
+
+  async function renamePlan() {
+    const name = planName.trim();
+    if (!schedule || !name) return;
+    if (name === displayPlanName(schedule) || await mutate(() => api.rename(schedule, name))) {
+      setPlanAction(null);
+    }
+  }
+
+  async function deletePlan() {
+    if (!schedule || busy) return;
+    setBusy(true); setError(null);
+    try {
+      await api.delete(schedule);
+      const remaining = plans.filter(plan => plan.id !== schedule.id);
+      setPlans(remaining); setPlanId(remaining[0]?.id ?? ""); setSelectedId(null);
+      setPlanAction(null);
+    } catch (err) {
+      setError({ value: err });
+      try {
+        const fresh = await api.get(schedule.id);
+        setPlans(current => current.map(plan => plan.id === fresh.data.id ? fresh.data : plan));
+      } catch { /* Preserve the original error. */ }
+    } finally { setBusy(false); }
+  }
+
+  const query = search.trim().toLowerCase();
+  const shownCourses = courses.filter(course => {
+    const key = sampleTitleKey(course);
+    const titles = key ? [translate("en", key), translate("zh", key)] : [course.title];
+    return titles.some(title => `${course.code} ${title}`.toLowerCase().includes(query));
+  });
   const selectedSections = (schedule?.items ?? []).flatMap(item => { const s = sectionMap.get(item.sectionId); return s ? [s] : []; });
   const meetings = selectedSections.flatMap(s => s.meetings);
   const dayCount = meetings.some(m => m.dayOfWeek > 5) ? 7 : 5;
@@ -143,42 +194,43 @@ export function App() {
   const hours = Array.from({ length: endHour - startHour }, (_, i) => startHour + i);
   const scheduledCredits = [...new Set(selectedSections.map(s => s.courseId))].reduce((total, id) => total + (courseMap.get(id)?.credits ?? 0), 0);
   const conflictPairs = new Set(schedule?.conflicts.map(c => [...c.itemIds].sort().join(":")) ?? []);
-  const noTime = schedule?.items.filter(item => sectionMap.get(item.sectionId)?.timeStatus !== "SCHEDULED") ?? [];
-  const weekdayLabel = (section: Section) => section.timeStatus === "TBA" ? "时间待定" : section.timeStatus === "ASYNCHRONOUS" ? "异步课程" :
+  const noTime = selectedSections.filter(section => section.timeStatus !== "SCHEDULED");
+  const itemCount = schedule?.items.length ?? 0;
+  const weekdayLabel = (section: Section) => section.timeStatus === "TBA" ? t("section.tba") : section.timeStatus === "ASYNCHRONOUS" ? t("section.async") :
     `${[...new Set(section.meetings.map(m => weekdays[m.dayOfWeek - 1]))].join(" / ")} · ${section.meetings[0]?.startTime}–${section.meetings[0]?.endTime}`;
 
   return <div className="app-shell">
     <header className="site-header">
-      <a href="/" className="brand"><span className="brand-mark"><Icon name="calendar" /></span><span>Timetable<span className="brand-dot">.</span></span></a>
-      <span className="header-divider" /><span className="text-sm text-stone-500 hidden sm:block">给每一周，留一点从容</span>
-      <div className="header-account"><span className="demo-badge hidden lg:flex"><span className="status-dot" />课程规划 · DEMO</span><AccountMenu /></div>
+      <a href="/" className="brand"><span className="brand-mark"><Icon name="calendar" /></span><span>{t("app.brand")}<span className="brand-dot">.</span></span></a>
+      <span className="header-divider" /><span className="text-sm text-stone-500 hidden sm:block">{t("app.tagline")}</span>
+      <div className="header-account">{term?.dataSource === "sample" && <span className="demo-badge hidden lg:flex"><span className="status-dot" />{t("app.demo")}</span>}<LanguageSwitcher /><AccountMenu /></div>
     </header>
 
     <main className="page-wrap">
       <div className="page-heading">
-        <div><p className="eyebrow">YOUR WEEK, YOUR WAY</p><h1>我的课程表</h1><p className="text-sm text-stone-500 mt-2">搜索课程，试试不同组合，找到适合你的节奏。</p></div>
-        <label className="term-control"><span>当前学期</span><select aria-label="当前学期" value={termId} disabled={loading || busy || !terms.length} onChange={e => { setPlans([]); setPlanId(""); setTermId(e.target.value); }}>
-          {!terms.length && <option value="">{loading ? "正在加载…" : "暂无学期"}</option>}{terms.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+        <div><p className="eyebrow">{t("app.eyebrow")}</p><h1>{t("app.title")}</h1><p className="text-sm text-stone-500 mt-2">{t("app.subtitle")}</p></div>
+        <label className="term-control"><span>{t("app.term")}</span><select value={termId} disabled={loading || busy || !terms.length} onChange={e => { setPlans([]); setPlanId(""); setPlanAction(null); setTermId(e.target.value); }}>
+          {!terms.length && <option value="">{loading ? t("common.loading") : t("app.noTerms")}</option>}{terms.map(term => <option key={term.id} value={term.id}>{term.id === "term_demo" && term.dataSource === "sample" ? t("sample.term") : term.name}</option>)}
         </select></label>
       </div>
 
-      {error && <div className="error-banner" role="alert"><span>{error}</span><button onClick={() => window.location.reload()} className="underline shrink-0">刷新重试</button></div>}
+      {error && <div className="error-banner" role="alert"><span>{formatError(error.value)}</span><button onClick={() => window.location.reload()} className="underline shrink-0">{t("common.reload")}</button></div>}
 
       <div className="workspace">
         <aside className="catalog-panel">
-          <div className="px-6 pt-6 pb-5"><div className="flex items-center justify-between"><h2 className="font-semibold text-base">发现课程</h2><span className="counter">{courses.length}</span></div>
-            <label className="search-box"><Icon name="search" /><input type="search" placeholder="搜索课程代码或名称" aria-label="搜索课程" value={search} onChange={e => setSearch(e.target.value)} maxLength={100} disabled={loading} /></label>
-            <div className="flex items-center justify-between text-xs text-stone-500 mt-4"><span>可选课程</span><span>{shownCourses.length} 门课程</span></div>
+          <div className="px-6 pt-6 pb-5"><div className="flex items-center justify-between"><h2 className="font-semibold text-base">{t("catalog.title")}</h2><span className="counter">{courses.length}</span></div>
+            <label className="search-box"><Icon name="search" /><input type="search" placeholder={t("catalog.placeholder")} aria-label={t("catalog.search")} value={search} onChange={e => setSearch(e.target.value)} maxLength={100} disabled={loading} /></label>
+            <div className="flex items-center justify-between text-xs text-stone-500 mt-4"><span>{t("catalog.available")}</span><span>{t(shownCourses.length === 1 ? "catalog.count.one" : "catalog.count.many", { count: shownCourses.length })}</span></div>
           </div>
           <div className="catalog-list">
-            {loading ? <div className="empty-sidebar" role="status">正在加载课程…</div> : !shownCourses.length ? <div className="empty-sidebar">{courses.length ? "没有找到课程，换个关键词试试。" : "此学期暂无可选课程。"}</div> : shownCourses.map(course => <article className="course-card" key={course.id}>
+            {loading ? <div className="empty-sidebar" role="status">{t("catalog.loading")}</div> : !shownCourses.length ? <div className="empty-sidebar">{t(courses.length ? "catalog.noMatches" : "catalog.empty")}</div> : shownCourses.map(course => <article className="course-card" key={course.id}>
               <div className="flex items-center justify-between gap-2">
                 <h3 className="course-code"><span className="course-dot" style={{ backgroundColor: colorFor(course.id) }} />{course.code}</h3>
-                <span className="text-xs text-stone-500 ml-auto">{course.credits ?? "—"} 学分</span>
-                <button className="requirements-entry" aria-label={`查看 ${course.code} 先修要求`}
-                  onClick={event => { event.stopPropagation(); setRequirementsCourse(course); }}>查看先修</button>
+                <span className="text-xs text-stone-500 ml-auto">{t("common.credits", { count: course.credits ?? "—" })}</span>
+                <button className="requirements-entry" aria-label={t("course.viewRequirementsFor", { course: course.code })}
+                  onClick={event => { event.stopPropagation(); setRequirementsCourse(course); }}>{t("course.viewRequirements")}</button>
               </div>
-              <p className="text-xs text-stone-500 mt-2 mb-4">{course.title}</p>
+              <p className="text-xs text-stone-500 mt-2 mb-4">{courseTitle(course)}</p>
               <div className="space-y-3">{componentOrder.map(component => {
                 const group = sections.filter(s => s.courseId === course.id && s.component === component);
                 if (!group.length) return null;
@@ -187,17 +239,17 @@ export function App() {
                 return <details className="section-group" key={component} open>
                   <summary className="section-group-heading">
                     <Icon name="chevron" />
-                    <span>{componentNames[component]}</span>
-                    <span className="section-group-count">{selectedCount ? `${selectedCount} 已选 / ` : ""}{group.length}</span>
+                    <span>{t(`section.component.${component}`)}</span>
+                    <span className="section-group-count">{selectedCount ? t("section.selectedCount", { selected: selectedCount, total: group.length }) : group.length}</span>
                   </summary>
                   <div className="space-y-2 pt-2">{group.map(section => {
                     const added = schedule?.items.find(item => item.sectionId === section.id);
 
                     return <div className="section-row" key={section.id}>
-                      <div className="min-w-0"><p className="section-title">{componentNames[section.component]} <span className="text-stone-400 mx-1">·</span> {section.code}</p><p className="section-time">{weekdayLabel(section)}</p></div>
+                      <div className="min-w-0"><p className="section-title">{sectionComponent(section)} <span className="text-stone-400 mx-1">·</span> {section.code}</p><p className="section-time">{weekdayLabel(section)}</p></div>
                       <button className={`add-button ${added ? "is-added" : ""}`} disabled={loading || busy || !schedule}
-                        aria-pressed={Boolean(added)} aria-label={`${added ? "移除" : "添加"} ${course.code} ${section.code}`}
-                        title={added ? "取消勾选并移出课表" : "加入课表"}
+                        aria-pressed={Boolean(added)} aria-label={t(added ? "section.removeFor" : "section.addFor", { course: course.code, section: section.code })}
+                        title={t(added ? "section.selected" : "section.add")}
                         onClick={() => schedule && void mutate(() => toggleSection(api, schedule, section, sectionMap, colorFor(course.id)))}>
                         <Icon name={added ? "check" : "plus"} />
                       </button>
@@ -207,17 +259,33 @@ export function App() {
               })}</div>
             </article>)}
           </div>
-          <div className="catalog-note"><span className="note-icon">i</span><p>当前为示例课程。点击右侧课程可查看详情，并前往 Workday 手动选课。</p></div>
+          <div className="catalog-note"><span className="note-icon">i</span><p>{t(term?.dataSource === "sample" ? "catalog.sampleNote" : "catalog.workdayNote")}</p></div>
         </aside>
 
-        <section className="calendar-panel" aria-label="每周课程表">
+        <section className="calendar-panel" aria-label={t("calendar.title")}>
           <div className="calendar-toolbar">
-            <div className="flex items-center gap-3"><span className="plan-icon"><Icon name="calendar" /></span><select aria-label="课表方案" value={planId} disabled={loading || busy || !plans.length} onChange={e => { setPlanId(e.target.value); setSelectedId(null); }} className="plan-select">{!plans.length && <option value="">我的课表</option>}{plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name}</option>)}</select></div>
-            <div className="flex items-center gap-3"><span className="saved-status" role="status">{loading ? "加载中…" : busy ? "保存中…" : schedule ? "✓ 已保存" : ""}</span><button className="secondary-button" onClick={() => setNewPlan(!newPlan)} disabled={loading || busy || !term}><Icon name="plus" />新建方案</button></div>
+            <div className="flex items-center gap-3"><span className="plan-icon"><Icon name="calendar" /></span><select aria-label={t("plan.selector")} value={planId} disabled={loading || busy || !plans.length} onChange={e => { setPlanId(e.target.value); setSelectedId(null); setPlanAction(null); }} className="plan-select">{!plans.length && <option value="">{t("app.title")}</option>}{plans.map(plan => <option key={plan.id} value={plan.id}>{displayPlanName(plan)}</option>)}</select></div>
+            <div className="flex items-center gap-3"><span className="saved-status" role="status">{loading ? t("common.loading") : busy ? t("plan.saving") : schedule ? t("plan.saved") : ""}</span><button className="secondary-button" aria-expanded={planAction === "create"} onClick={() => openPlanAction(planAction === "create" ? null : "create")} disabled={loading || busy || !term}><Icon name="plus" />{t("plan.create")}</button></div>
           </div>
-          {newPlan && <form className="new-plan-form" onSubmit={e => { e.preventDefault(); void createPlan(); }}><input aria-label="新方案名称" placeholder="给新方案起个名字" value={planName} onChange={e => setPlanName(e.target.value)} maxLength={80} autoFocus required /><button className="primary-button" disabled={busy || !planName.trim()}>创建</button><button type="button" className="icon-button" aria-label="取消新建" onClick={() => setNewPlan(false)}><Icon name="close" /></button></form>}
-          <div className="week-toolbar"><div><h2 className="font-semibold">{week ? `${Number(week.slice(5, 7))}月${Number(week.slice(8))}日 — ${Number(addDays(week, dayCount - 1).slice(5, 7))}月${Number(addDays(week, dayCount - 1).slice(8))}日` : "每周安排"}</h2><p className="text-xs text-stone-400 mt-1">{term?.timezone ?? "每周视图"}</p></div>
-            <div className="flex items-center gap-1"><button className="icon-button" disabled={!week || loading} aria-label="上一周" onClick={() => setWeek(addDays(week, -7))}><Icon name="chevron" className="rotate-180" /></button><button className="today-button" disabled={!term || loading} onClick={() => term && setWeek(monday(localToday(term.timezone)))}>本周</button><button className="icon-button" disabled={!week || loading} aria-label="下一周" onClick={() => setWeek(addDays(week, 7))}><Icon name="chevron" /></button></div>
+          {schedule && <div className="plan-actions">
+            <button className="secondary-button" disabled={loading || busy} aria-expanded={planAction === "rename"} onClick={() => openPlanAction(planAction === "rename" ? null : "rename")}>{t("plan.rename")}</button>
+            <button className="secondary-button" disabled={loading || busy} aria-expanded={planAction === "delete"} onClick={() => openPlanAction(planAction === "delete" ? null : "delete")}>{t("plan.delete")}</button>
+          </div>}
+          {(planAction === "create" || planAction === "rename") && <form key={planAction} className="new-plan-form" onSubmit={e => {
+            e.preventDefault();
+            void (planAction === "create" ? createPlan() : renamePlan());
+          }}>
+            <input aria-label={t("plan.name")} placeholder={t("plan.placeholder")} value={planName} onChange={e => setPlanName(e.target.value)} maxLength={80} autoFocus required />
+            <button className="primary-button" disabled={busy || !planName.trim()}>{t(planAction === "create" ? "plan.createSubmit" : "plan.renameSubmit")}</button>
+            <button type="button" className="icon-button" aria-label={t("common.cancel")} onClick={() => setPlanAction(null)}><Icon name="close" /></button>
+          </form>}
+          {planAction === "delete" && schedule && <form className="new-plan-form plan-delete-form" onSubmit={e => { e.preventDefault(); void deletePlan(); }}>
+            <p>{t("plan.deleteConfirm", { name: displayPlanName(schedule) })}</p>
+            <button className="secondary-button" type="button" autoFocus onClick={() => setPlanAction(null)}>{t("common.cancel")}</button>
+            <button className="remove-button" disabled={busy}>{t("plan.delete")}</button>
+          </form>}
+          <div className="week-toolbar"><div><h2 className="font-semibold">{week ? formatWeekRange(week, addDays(week, dayCount - 1), locale) : t("calendar.week")}</h2><p className="text-xs text-stone-400 mt-1">{term?.timezone ?? t("calendar.view")}</p></div>
+            <div className="flex items-center gap-1"><button className="icon-button" disabled={!week || loading} aria-label={t("calendar.previous")} onClick={() => setWeek(addDays(week, -7))}><Icon name="chevron" className="rotate-180" /></button><button className="today-button" disabled={!term || loading} onClick={() => term && setWeek(monday(localToday(term.timezone)))}>{t("calendar.thisWeek")}</button><button className="icon-button" disabled={!week || loading} aria-label={t("calendar.next")} onClick={() => setWeek(addDays(week, 7))}><Icon name="chevron" /></button></div>
           </div>
 
           <div className="calendar-scroll"><div className="calendar-grid" style={{ minWidth: dayCount === 7 ? 800 : 600 }}>
@@ -227,33 +295,46 @@ export function App() {
               {dates.map(date => <div className={`day-column ${date === today ? "today-column" : ""}`} key={date}>
                 {dayEvents(date, schedule, sectionMap, courseMap).map(event => {
                   const conflict = schedule?.conflicts.some(c => c.itemIds.includes(event.item.id) && c.dates.includes(date));
-                  return <button key={`${event.item.id}-${event.meeting.id}`} className={`calendar-event ${conflict ? "has-conflict" : ""}`} aria-label={`查看 ${event.course.code} ${event.section.code} ${event.meeting.startTime}–${event.meeting.endTime}`} onClick={() => setSelectedId(event.item.id)} style={{
+                  return <button key={`${event.item.id}-${event.meeting.id}`} className={`calendar-event ${conflict ? "has-conflict" : ""}`} aria-label={t("calendar.viewEvent", { course: event.course.code, section: event.section.code, start: event.meeting.startTime, end: event.meeting.endTime })} onClick={() => setSelectedId(event.item.id)} style={{
                     top: (event.start - startHour * 60) / 60 * 64 + 2, height: Math.max(20, (event.end - event.start) / 60 * 64 - 4),
                     left: `calc(${event.lane / event.lanes * 100}% + 4px)`, width: `calc(${100 / event.lanes}% - 8px)`,
                     background: `${event.item.color}18`, color: event.item.color, borderLeftColor: event.item.color,
-                  }}><strong>{event.course.code}</strong><span>{componentNames[event.section.component]} · {event.section.code}{conflict ? " · 冲突" : ""}</span><small>{event.meeting.startTime}–{event.meeting.endTime}</small></button>;
+                  }}><strong>{event.course.code}</strong><span>{sectionComponent(event.section)} · {event.section.code}{conflict && ` · ${t("calendar.conflict")}`}</span><small>{event.meeting.startTime}–{event.meeting.endTime}</small></button>;
                 })}
               </div>)}
-              {!schedule?.items.length && !loading && <div className="empty-calendar"><span className="empty-calendar-icon"><Icon name="calendar" /></span><h3>为这一周，添加第一门课</h3><p>从左侧选择一个 Section，课程就会显示在这里。</p></div>}
-              {loading && <div className="calendar-loading" role="status">正在准备你的课表…</div>}
+              {!schedule?.items.length && !loading && <div className="empty-calendar"><span className="empty-calendar-icon"><Icon name="calendar" /></span><h3>{t("calendar.emptyTitle")}</h3><p>{t("calendar.emptyHint")}</p></div>}
+              {loading && <div className="calendar-loading" role="status">{t("calendar.loading")}</div>}
             </div>
           </div></div>
 
-          {noTime.length > 0 && <div className="unscheduled"><span>未排定时间</span>{noTime.map(item => { const s = sectionMap.get(item.sectionId)!; return <button key={item.id} onClick={() => setSelectedId(item.id)}>{courseMap.get(s.courseId)?.code} · {s.code} <span>{s.timeStatus === "TBA" ? "时间待定" : "异步"}</span></button>; })}</div>}
-          <div className="calendar-footer"><div className="flex gap-5"><span><b>{schedule?.items.length ?? 0}</b> 个班次</span><span><b>{scheduledCredits}</b> 学分</span></div><span className={conflictPairs.size ? "conflict-label" : "text-stone-400"}>{conflictPairs.size ? `${conflictPairs.size} 组时间冲突` : "暂无已知时间冲突"}</span></div>
+          {noTime.length > 0 && <div className="unscheduled"><span>{t("calendar.unscheduled")}</span>{noTime.map(section => {
+            const item = schedule?.items.find(item => item.sectionId === section.id);
+            return <button key={section.id} onClick={() => setSelectedId(item?.id ?? null)}>{courseMap.get(section.courseId)?.code} · {section.code} <span>{t(section.timeStatus === "TBA" ? "section.tba" : "section.async")}</span></button>;
+          })}</div>}
+          <div className="calendar-footer"><div className="flex gap-5"><span>{t(itemCount === 1 ? "common.items.one" : "common.items.many", { count: itemCount })}</span><span>{t("common.credits", { count: scheduledCredits })}</span></div><span className={conflictPairs.size ? "conflict-label" : "text-stone-400"}>{t(conflictPairs.size === 0 ? "calendar.noConflicts" : conflictPairs.size === 1 ? "calendar.conflicts.one" : "calendar.conflicts.many", { count: conflictPairs.size })}</span></div>
         </section>
       </div>
-      <footer className="page-footer"><span>慢慢规划，找到属于你的节奏。</span><span>示例数据 · 课表暂存于服务器内存 · 尚未完成正式选课</span></footer>
+      <footer className="page-footer"><span>{t("app.footer")}</span><span>{t(storage === "postgres" ? "app.footerPostgres" : term?.dataSource === "sample" ? "app.footerSample" : "app.footerRegistration")}</span></footer>
     </main>
 
     {selected && selectedSection && selectedCourse && <Modal title={selectedCourse.code} onClose={() => setSelectedId(null)}>
-      <p className="text-stone-500 text-sm mb-5">{selectedCourse.title}</p>
-      <div className="detail-grid"><span>班次</span><strong>{componentNames[selectedSection.component]} · {selectedSection.code}</strong><span>教师</span><strong>{selectedSection.instructors.join(", ") || "待公布"}</strong><span>上课安排</span><div>{selectedSection.meetings.length ? selectedSection.meetings.map(m => <p key={m.id}>{weekdays[m.dayOfWeek - 1]} {m.startTime}–{m.endTime}<small className="block text-stone-400">{m.location ?? "地点待定"}</small></p>) : <p>{weekdayLabel(selectedSection)}</p>}</div></div>
-      <button className="secondary-button mt-5" onClick={() => setRequirementsCourse(selectedCourse)}>查看先修要求</button>
-      {link && <p className="text-xs leading-6 text-stone-500 bg-stone-50 rounded-xl p-4 mt-5">{link.message}</p>}
-      {linkError && <p role="alert" className="text-sm text-red-700 mt-4">{linkError}</p>}
-      <div className="flex justify-between items-center gap-4 mt-6"><button className="remove-button" disabled={busy} onClick={() => schedule && void mutate(() => api.remove(schedule, selected.id))}>移出课表</button>{link ? <a className="primary-button" href={link.url} target="_blank" rel="noopener noreferrer">Open in Workday <Icon name="arrow" /></a> : <span className="text-xs text-stone-400">{linkError ? "链接暂不可用" : "正在获取链接…"}</span>}</div>
+      <p className="text-stone-500 text-sm mb-5">{courseTitle(selectedCourse)}</p>
+      <div className="detail-grid">
+        <span>{t("section.label")}</span><strong>{sectionComponent(selectedSection)} · {selectedSection.code}</strong>
+        <span>{t("section.delivery")}</span><strong>{t(`section.delivery.${selectedSection.deliveryMode}`)}</strong>
+        <span>{t("section.instructors")}</span><strong>{selectedSection.instructors.map(name =>
+          selectedSection.dataSource === "sample" && name === translate("en", "sample.instructor") ? t("sample.instructor") : name,
+        ).join(t("common.comma")) || t("section.instructorsTba")}</strong>
+        <span>{t("section.meetings")}</span><div>{selectedSection.meetings.length ? selectedSection.meetings.map(m => <p key={m.id}>
+          {weekdays[m.dayOfWeek - 1]} {m.startTime}–{m.endTime}
+          <small className="block text-stone-400">{selectedSection.dataSource === "sample" && m.location === translate("en", "sample.location") ? t("sample.location") : m.location ?? t("section.locationTba")}</small>
+        </p>) : <p>{weekdayLabel(selectedSection)}</p>}</div>
+      </div>
+      <button className="secondary-button mt-5" onClick={() => setRequirementsCourse(selectedCourse)}>{t("course.viewRequirements")}</button>
+      {link && <p className="text-xs leading-6 text-stone-500 bg-stone-50 rounded-xl p-4 mt-5">{t(link.mode === "SECTION" ? "workday.sectionNotice" : "workday.homeNotice")}</p>}
+      {linkError && <p role="alert" className="text-sm text-red-700 mt-4">{formatError(linkError.value)}</p>}
+      <div className="flex justify-between items-center gap-4 mt-6"><button className="remove-button" disabled={busy} onClick={() => schedule && void mutate(() => api.remove(schedule, selected.id))}>{t("section.remove")}</button>{link ? <a className="primary-button" href={link.url} target="_blank" rel="noopener noreferrer">{t("workday.open")} <Icon name="arrow" /></a> : <span className="text-xs text-stone-400">{t(linkError ? "workday.unavailable" : "workday.loading")}</span>}</div>
     </Modal>}
-    {requirementsCourse && <RequirementsModal key={requirementsCourse.id} course={requirementsCourse} onClose={() => setRequirementsCourse(null)} />}
+    {requirementsCourse && <RequirementsModal key={requirementsCourse.id} course={requirementsCourse} courseTitle={courseTitle(requirementsCourse)} onClose={() => setRequirementsCourse(null)} />}
   </div>;
 }

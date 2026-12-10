@@ -9,11 +9,12 @@ async function request<T>(path: string, method = "GET", body?: unknown): Promise
   const response = await fetch(`/api/v1${path}`, {
     method, credentials: "same-origin",
     ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-  });
+  }).catch(() => { throw new RequestError("Network request failed", "network"); });
   if (!response.ok) {
     const result = await response.json().catch(() => null);
-    throw new RequestError(result?.error?.message ?? "请求失败，请重试。", result?.error?.code ?? "INTERNAL_ERROR", response.status);
+    throw new RequestError(result?.error?.message ?? "", result?.error?.code ?? "INTERNAL_ERROR", response.status);
   }
+  if (response.status === 204) return undefined as T;
   return await response.json() as T;
 }
 
@@ -37,12 +38,14 @@ async function all<T>(path: string): Promise<T[]> {
 
 export const api = {
   authStatus: () => request<ApiResponse<AuthStatus>>("/auth/status"),
-  session: () => request("/sessions", "POST"),
+  session: () => request<ApiResponse<{ expiresAt: string; storage?: "memory" | "postgres" }>>("/sessions", "POST"),
   terms: () => all<Term>("/terms"),
   courses: (termId: string) => all<Course>(`/courses?termId=${encodeURIComponent(termId)}`),
   sections: (courseId: string, termId: string) => all<Section>(`/courses/${encodeURIComponent(courseId)}/sections?termId=${encodeURIComponent(termId)}`),
   schedules: (termId: string) => all<Schedule>(`/schedules?termId=${encodeURIComponent(termId)}`),
   create: (name: string, termId: string) => request<ApiResponse<Schedule>>("/schedules", "POST", { name, termId }),
+  rename: (schedule: Schedule, name: string) => request<ApiResponse<Schedule>>(`/schedules/${schedule.id}`, "PATCH", { name, expectedVersion: schedule.version }),
+  delete: (schedule: Schedule) => request<void>(`/schedules/${schedule.id}?expectedVersion=${schedule.version}`, "DELETE"),
   add: (schedule: Schedule, sectionId: string, color: string) => request<ApiResponse<Schedule>>(`/schedules/${schedule.id}/items`, "POST", { sectionId, color, expectedVersion: schedule.version }),
   replace: (schedule: Schedule, itemId: string, sectionId: string) => request<ApiResponse<Schedule>>(`/schedules/${schedule.id}/items/${itemId}`, "PATCH", { sectionId, expectedVersion: schedule.version }),
   remove: (schedule: Schedule, itemId: string) => request<ApiResponse<Schedule>>(`/schedules/${schedule.id}/items/${itemId}?expectedVersion=${schedule.version}`, "DELETE"),

@@ -1,4 +1,24 @@
 import type { Course, Meeting, Schedule, ScheduleItem, Section } from "../src/models/index.js";
+import { DEFAULT_LOCALE, translate } from "./i18n.ts";
+import type { Locale } from "./i18n.ts";
+
+const weekdayKeys = ["calendar.mon", "calendar.tue", "calendar.wed", "calendar.thu", "calendar.fri", "calendar.sat", "calendar.sun"] as const;
+const weekDateFormats = {
+  en: new Intl.DateTimeFormat("en-CA", { timeZone: "UTC", month: "short", day: "numeric" }),
+  zh: new Intl.DateTimeFormat("zh-CN", { timeZone: "UTC", month: "short", day: "numeric" }),
+};
+
+export function weekdayLabels(locale: Locale = DEFAULT_LOCALE): string[] {
+  return weekdayKeys.map(key => translate(locale, key));
+}
+
+export function formatWeekRange(start: string, end: string, locale: Locale = DEFAULT_LOCALE): string {
+  const dates = weekDateFormats[locale];
+  return translate(locale, "calendar.dateRange", {
+    start: dates.format(new Date(`${start}T00:00:00Z`)),
+    end: dates.format(new Date(`${end}T00:00:00Z`)),
+  });
+}
 
 export const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 

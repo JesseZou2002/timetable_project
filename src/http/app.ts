@@ -23,6 +23,7 @@ export interface HttpAppOptions {
   origin: string;
   now?: () => number;
   sessionStore?: SessionStore;
+  scheduleStorage?: "memory" | "postgres";
   sessionTtlSeconds?: number;
   requirementsStore?: RequirementsStore;
 }
@@ -138,10 +139,10 @@ export function createHttpApp(options: HttpAppOptions): (request: Request) => Pr
         if (url.search) fail("BAD_REQUEST", "创建会话不接受查询参数。");
         await pruneExpired(timestamp);
         const session = token ? await sessionStore.get(token, timestamp) : undefined;
-        if (session) return json({ data: { expiresAt: new Date(session.expiresAt).toISOString() } });
+        if (session) return json({ data: { expiresAt: new Date(session.expiresAt).toISOString(), storage: options.scheduleStorage ?? "memory" } });
         const newToken = globalThis.crypto.randomUUID();
         const created = await sessionStore.create(newToken, timestamp + sessionTtlSeconds * 1000, timestamp);
-        return json({ data: { expiresAt: new Date(created.expiresAt).toISOString() } }, 201, {
+        return json({ data: { expiresAt: new Date(created.expiresAt).toISOString(), storage: options.scheduleStorage ?? "memory" } }, 201, {
           "Set-Cookie": `${SESSION_COOKIE}=${newToken}; Path=/api/v1; HttpOnly; SameSite=Lax; Max-Age=${sessionTtlSeconds}${secure ? "; Secure" : ""}`,
         });
       }

@@ -25,6 +25,7 @@ if (pool) {
 const app = pool
   ? createHttpApp({
     catalog, origin,
+    scheduleStorage: "postgres",
     sessionStore: createPostgresSessionStore(pool, catalog),
     requirementsStore: createPostgresRequirementsStore(pool),
   })

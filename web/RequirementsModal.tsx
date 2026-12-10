@@ -1,37 +1,40 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Course, CourseRequirement } from "../src/models/index.js";
 import { getCourseRequirement } from "./api.js";
+import { LanguageSwitcher, useI18n } from "./I18nContext.js";
 import { buildExpandableGraph, cardHeight, cardWidth, collapsePrerequisites, getDirectPrereqPaths } from "./requirementsGraph.js";
 import type { ExpandableGraphState, RequirementNode } from "./requirementsGraph.js";
 
-type LoadStatus = "loading" | "missing" | { error: string };
+type LoadStatus = "loading" | "missing" | { error: unknown };
 type CourseMenu = { node: RequirementNode; x: number; y: number; trigger: HTMLButtonElement | null };
 
-const badges = { root: "当前课程", required: "必选", "other-path": "其他方案", exclusion: "互斥" };
-const missingMessage = "暂未同步该课程的先修数据";
+const badgeKeys = { root: "prereq.root", required: "prereq.required", "other-path": "prereq.otherPath", exclusion: "prereq.exclusion" } as const;
 
 function CourseBadge({ node }: { node: RequirementNode }) {
+  const { t } = useI18n();
   return <span className={`requirement-badge is-${node.role}`} data-group={node.role === "choice" ? node.choiceGroup.id : undefined}>
-    {node.role === "choice" ? node.choiceGroup.label : badges[node.role]}
+    {node.role === "choice" ? t("prereq.choiceGroup", { group: node.choiceGroup.id }) : t(badgeKeys[node.role])}
   </span>;
 }
 
 function RequirementStatus({ status, onRetry }: { status: LoadStatus | undefined; onRetry: () => void }) {
-  if (status === "loading") return <p className="requirement-status" role="status">正在加载先修数据…</p>;
-  if (status === "missing") return <p className="requirement-status" role="status">{missingMessage}。可运行 <code>npm run sync:requirements</code> 同步。</p>;
+  const { t, formatError } = useI18n();
+  if (status === "loading") return <p className="requirement-status" role="status">{t("prereq.load")}</p>;
+  if (status === "missing") return <p className="requirement-status" role="status">{t("prereq.missing")}</p>;
   if (status) return <div className="requirement-status" role="alert">
-    <p>{status.error}</p><button className="secondary-button" onClick={onRetry}>重试</button>
+    <p>{formatError(status.error, "prereq.failed")}</p><button className="secondary-button" onClick={onRetry}>{t("common.retry")}</button>
   </div>;
   return null;
 }
 
-export function RequirementsModal({ course, onClose }: { course: Course; onClose: () => void }) {
+export function RequirementsModal({ course, courseTitle, onClose }: { course: Course; courseTitle: string; onClose: () => void }) {
+  const { locale, t } = useI18n();
   const [graphState, setGraphState] = useState<ExpandableGraphState>(() => ({
     rootCode: course.code, records: {}, expandedCodes: new Set([course.code]), activePathByCode: {},
   }));
   const [selectedCode, setSelectedCode] = useState(course.code);
   const [statuses, setStatuses] = useState<Record<string, LoadStatus>>({ [course.code]: "loading" });
-  const [notice, setNotice] = useState("");
+  const [noticeCourse, setNoticeCourse] = useState("");
   const [menu, setMenu] = useState<CourseMenu | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
@@ -43,7 +46,7 @@ export function RequirementsModal({ course, onClose }: { course: Course; onClose
 
   const { rootCode, records, activePathByCode } = graphState;
   const root = records[rootCode];
-  const rootTitle = root?.title || (course.code === rootCode ? course.title : "");
+  const rootTitle = root?.title || (course.code === rootCode ? courseTitle : "");
   const graph = useMemo(() => buildExpandableGraph(graphState), [graphState]);
   const treeNodes = graph.nodes.filter(node => node.role !== "exclusion");
   const exclusions = graph.nodes.filter(node => node.role === "exclusion");
@@ -73,7 +76,7 @@ export function RequirementsModal({ course, onClose }: { course: Course; onClose
       });
       return detail.requirement;
     }).catch((error: unknown) => {
-      setStatuses(current => ({ ...current, [code]: { error: error instanceof Error ? error.message : "无法加载先修数据，请重试。" } }));
+      setStatuses(current => ({ ...current, [code]: { error } }));
       return null;
     }).finally(() => requests.current.delete(code));
     requests.current.set(code, request);
@@ -103,16 +106,16 @@ export function RequirementsModal({ course, onClose }: { course: Course; onClose
     element.style.left = `${Math.max(8, Math.min(menu.x, width - element.offsetWidth - 8))}px`;
     element.style.top = `${Math.max(8, Math.min(menu.y, height - element.offsetHeight - 8))}px`;
     element.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
-  }, [menu]);
+  }, [menu, locale]);
 
   function inspect(code: string) {
-    setNotice("");
+    setNoticeCourse("");
     setSelectedCode(code);
     if (!records[code] && !statuses[code]) void loadRequirement(code);
   }
 
   async function toggleUpstream(node: RequirementNode) {
-    setNotice("");
+    setNoticeCourse("");
     if (node.isExpanded) {
       const expanded = collapsePrerequisites(graphState, node.code);
       setSelectedCode(node.code);
@@ -123,7 +126,7 @@ export function RequirementsModal({ course, onClose }: { course: Course; onClose
     const record = records[node.code] ?? await loadRequirement(node.code);
     if (!record || rootVersion.current !== version) return;
     if (!record.prerequisites.length) {
-      setNotice(`${node.code} 没有前置先修课。`);
+      setNoticeCourse(node.code);
       return;
     }
     setGraphState(current => {
@@ -134,7 +137,7 @@ export function RequirementsModal({ course, onClose }: { course: Course; onClose
 
   function reroot(code: string) {
     rootVersion.current += 1;
-    setNotice("");
+    setNoticeCourse("");
     setSelectedCode(code);
     setGraphState(current => ({ ...current, rootCode: code, expandedCodes: new Set([code]), activePathByCode: {} }));
     if (!records[code]) void loadRequirement(code);
@@ -163,23 +166,23 @@ export function RequirementsModal({ course, onClose }: { course: Course; onClose
     <div className="requirements-content">
       <header className="requirements-header">
         <div className="requirements-heading">
-          <div><h2 id={titleId}>{rootCode} 先修要求</h2>{rootTitle && <p>{rootTitle}</p>}</div>
-          <button className="icon-button" aria-label="关闭先修要求" onClick={onClose}>×</button>
+          <div><h2 id={titleId}>{t("prereq.title", { course: rootCode })}</h2>{rootTitle && <p>{rootTitle}</p>}</div>
+          <div className="flex items-center gap-2"><LanguageSwitcher /><button className="icon-button" aria-label={t("prereq.close")} onClick={onClose}>×</button></div>
         </div>
-        <div className="requirements-legend" aria-label="图例">
-          <span className="requirement-badge is-root">当前课程</span>
-          <span className="requirement-badge is-required">必选</span>
-          <span className="requirement-badge is-choice">组A/B · 任选1</span>
-          <span className="requirement-badge is-exclusion">互斥</span>
+        <div className="requirements-legend" aria-label={t("prereq.legend")}>
+          <span className="requirement-badge is-root">{t("prereq.root")}</span>
+          <span className="requirement-badge is-required">{t("prereq.required")}</span>
+          <span className="requirement-badge is-choice">{t("prereq.choiceGroup", { group: "A/B" })}</span>
+          <span className="requirement-badge is-exclusion">{t("prereq.exclusion")}</span>
         </div>
-        <p className="requirements-hint">右键点击任意先修卡片可展开/收起它的上层先修课，也可使用卡片上的 + / −。</p>
+        <p className="requirements-hint">{t("prereq.hint")}</p>
       </header>
 
       {!root ? <RequirementStatus status={statuses[rootCode]} onRetry={() => void loadRequirement(rootCode)} /> : <div className="requirements-body">
         <div className="requirements-tree">
-          {notice && <p className="requirements-inline" role="status">{notice}</p>}
-          {!root.prerequisites.length && <p className="requirements-inline">该课程没有前置先修课。</p>}
-          <div className="requirements-viewport" ref={canvas} tabIndex={0} aria-label="先修关系图">
+          {noticeCourse && <p className="requirements-inline" role="status">{t("prereq.noCourseRequirements", { course: noticeCourse })}</p>}
+          {!root.prerequisites.length && <p className="requirements-inline">{t("prereq.noCourseRequirements", { course: rootCode })}</p>}
+          <div className="requirements-viewport" ref={canvas} tabIndex={0} aria-label={t("prereq.graph")}>
             <div className="requirements-canvas" style={{ width: graph.width, height: graph.height }}>
               <svg width={graph.width} height={graph.height} aria-hidden="true">
                 <defs><marker id={arrowId} markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
@@ -214,7 +217,7 @@ export function RequirementsModal({ course, onClose }: { course: Course; onClose
                     <strong>{node.code}</strong><CourseBadge node={node} />
                   </button>
                   {expandable && <button className="requirement-toggle" aria-expanded={node.isExpanded} disabled={waiting}
-                    aria-label={`${node.isExpanded ? "收起" : "展开"} ${node.code} 的先修课`}
+                    aria-label={t(node.isExpanded ? "prereq.collapseFor" : "prereq.expandFor", { course: node.code })}
                     onClick={() => { setSelectedCode(node.code); void toggleUpstream(node); }}>
                     {waiting ? "…" : node.isExpanded ? "−" : "+"}
                   </button>}
@@ -222,52 +225,54 @@ export function RequirementsModal({ course, onClose }: { course: Course; onClose
               })}
             </div>
           </div>
-          {exclusions.length > 0 && <section className="requirements-exclusions" aria-label="学分互斥">
-            <p><strong>学分互斥</strong> 以下课程与 {rootCode} 存在学分互斥。</p>
+          {exclusions.length > 0 && <section className="requirements-exclusions" aria-label={t("prereq.exclusions")}>
+            <p><strong>{t("prereq.exclusions")}</strong> {t("prereq.exclusionsFor", { course: rootCode })}</p>
             <div>{exclusions.map(node => <button key={node.code} aria-pressed={focusedCode === node.code} onClick={() => inspect(node.code)}>
               <strong>{node.code}</strong><CourseBadge node={node} />
             </button>)}</div>
           </section>}
         </div>
 
-        <section className="requirements-inspector" aria-label="课程先修详情">
+        <section className="requirements-inspector" aria-label={t("prereq.details")}>
           <h3>{focusedCode}</h3>
           {focused?.title && <p>{focused.title}</p>}
-          {focused?.credits && <p>{focused.credits} 学分</p>}
+          {focused?.credits != null && <p>{t("common.credits", { count: focused.credits })}</p>}
           {!focused && <RequirementStatus status={statuses[focusedCode]} onRetry={() => void loadRequirement(focusedCode)} />}
-          {paths.length > 1 && <div className="requirements-paths" role="group" aria-label={`${focusedCode} 的先修方案`}>
+          {paths.length > 1 && <div className="requirements-paths" role="group" aria-label={t("prereq.pathsFor", { course: focusedCode })}>
             {paths.map(path => <button key={path.index} aria-pressed={activePath?.index === path.index}
               onClick={() => setGraphState(current => ({
                 ...current, activePathByCode: { ...current.activePathByCode, [focusedCode]: path.index },
               }))}>
-              <strong>{path.title}</strong><span>{path.summary}</span>
+              <strong>{t("prereq.path", { path: path.index + 1 })}</strong><span>{[...path.required, ...path.choiceGroups.map(group =>
+                t("prereq.choiceSummary", { options: group.optionLabels.join(" / ") }),
+              )].join(" + ") || t("prereq.noRequirements")}</span>
             </button>)}
           </div>}
           {activePath && <div className="requirements-breakdown">
-            <h4>前置先修课</h4>
-            {activePath.required.length > 0 && <p><span className="requirement-badge is-required">必选</span> {activePath.required.join("、")}</p>}
+            <h4>{t("prereq.breakdown")}</h4>
+            {activePath.required.length > 0 && <p><span className="requirement-badge is-required">{t("prereq.required")}</span> {activePath.required.join(t("common.comma"))}</p>}
             {activePath.choiceGroups.map(group => <p key={group.id}>
-              <span className="requirement-badge is-choice" data-group={group.id}>{group.label}</span> {group.optionLabels.join(" / ")}
+              <span className="requirement-badge is-choice" data-group={group.id}>{t("prereq.choiceGroup", { group: group.id })}</span> {group.optionLabels.join(" / ")}
             </p>)}
-            {!activePath.required.length && !activePath.choiceGroups.length && <p>无需前置先修课</p>}
+            {!activePath.required.length && !activePath.choiceGroups.length && <p>{t("prereq.noRequirements")}</p>}
           </div>}
           {focused && (focused.exclusions.length > 0 || focused.exclusionText) && <div className="requirements-breakdown">
-            <h4>互斥课程</h4>
-            {focused.exclusions.length > 0 && <p>{focused.exclusions.join("、")}</p>}
+            <h4>{t("prereq.exclusionsDetail")}</h4>
+            {focused.exclusions.length > 0 && <p>{focused.exclusions.join(t("common.comma"))}</p>}
             {focused.exclusionText && <p>{focused.exclusionText}</p>}
           </div>}
-          {focused?.prereqText && <div className="requirements-breakdown"><h4>Prerequisite:</h4><p>{focused.prereqText}</p></div>}
-          {focused?.description && <div className="requirements-breakdown"><h4>课程描述</h4><p>{focused.description}</p></div>}
+          {focused?.prereqText && <div className="requirements-breakdown"><h4>{t("prereq.calendarText")}</h4><p>{focused.prereqText}</p></div>}
+          {focused?.description && <div className="requirements-breakdown"><h4>{t("prereq.description")}</h4><p>{focused.description}</p></div>}
         </section>
       </div>}
     </div>
-    {menu && <div ref={menuElement} className="requirements-menu" role="group" aria-label={`${menu.node.code} 的操作`}>
+    {menu && <div ref={menuElement} className="requirements-menu" role="group" aria-label={t("prereq.actionsFor", { course: menu.node.code })}>
       <button disabled={statuses[menu.node.code] === "loading"} onClick={() => {
         dismissMenu();
         setSelectedCode(menu.node.code);
         void toggleUpstream(menu.node);
-      }}>{menu.node.isExpanded ? "收起它的先修课" : "展开它的先修课"}</button>
-      <button onClick={() => { dismissMenu(); reroot(menu.node.code); }}>设为当前焦点课程</button>
+      }}>{t(menu.node.isExpanded ? "prereq.collapse" : "prereq.expand")}</button>
+      <button onClick={() => { dismissMenu(); reroot(menu.node.code); }}>{t("prereq.focus")}</button>
     </div>}
   </dialog>;
 }

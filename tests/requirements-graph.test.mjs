@@ -69,8 +69,8 @@ test("a compound top-level OR gives each branch its own selectable path", () => 
   const requirement = record("ROOT", ["A", "B", "C", "D"], or(course("A"), and(course("B"), course("C"), course("D"))));
   const input = state(requirement, record("A"), record("B"), record("C"), record("D"));
   const paths = getDirectPrereqPaths(requirement);
-  assert.deepEqual(paths.map(({ title, required }) => [title, required]), [
-    ["方案 1", ["A"]], ["方案 2", ["B", "C", "D"]],
+  assert.deepEqual(paths.map(({ index, required }) => [index, required]), [
+    [0, ["A"]], [1, ["B", "C", "D"]],
   ]);
   const roles = () => buildExpandableGraph(input).nodes.slice(1).map(({ role }) => role);
   assert.deepEqual(roles(), ["required", "other-path", "other-path", "other-path"]);
@@ -94,8 +94,8 @@ test("independent choices have separate group badges and exclusions have no prer
   const requirement = record("ROOT", ["A", "B", "C", "D", "E"], and(
     course("A"), or(course("B"), course("C")), or(course("D"), course("E")),
   ), ["B", "X"]);
-  assert.deepEqual(getDirectPrereqPaths(requirement).map(path => path.choiceGroups.map(({ id, label, courses }) => [id, label, courses])), [[
-    ["A", "组A · 任选1", ["B", "C"]], ["B", "组B · 任选1", ["D", "E"]],
+  assert.deepEqual(getDirectPrereqPaths(requirement).map(path => path.choiceGroups.map(({ id, courses }) => [id, courses])), [[
+    ["A", ["B", "C"]], ["B", ["D", "E"]],
   ]]);
   const { nodes, edges } = buildExpandableGraph(state(requirement));
   assert.deepEqual(nodes.filter(node => node.role === "exclusion").map(({ code, canExpand }) => [code, canExpand]), [["B", false], ["X", false]]);
