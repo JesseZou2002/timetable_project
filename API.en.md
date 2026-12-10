@@ -2,9 +2,8 @@
 
 [中文](./API.md) | English
 
-- Version 0.1.0 (design draft)
+- Version 0.1.0
 - Dated 2026-11-07
-- Requirements drawn from the [shared conversation](https://chatgpt.com/share/6aef9b54-a914-83e8-8252-816b452d4780)
 
 ## 1. Requirements and scope
 
