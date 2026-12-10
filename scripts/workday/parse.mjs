@@ -97,7 +97,8 @@ export function makeReport(rows, options, expectedTotal, reason, bounds) {
   return {
     format: "ubc-workday-export/v1", exportedAt: new Date().toISOString(),
     source: "Authenticated Workday course-search UI (not a public API)",
-    selection: { campus: options.campus, term: options.term, academicLevel: options.level, ...dateBounds },
+    selection: { campus: options.campus, term: options.term, academicLevel: options.level, ...dateBounds,
+      ...(options.subjects?.length ? { subjects: options.subjects } : {}) },
     expectedSectionCount: expectedTotal, capturedSectionCount: rows.length,
     normalizedSectionCount: normalized.catalog.sections.length,
     complete: rawComplete && unparsed === 0 && normalized.catalog.sections.length === rows.length,

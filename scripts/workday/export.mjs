@@ -12,7 +12,7 @@ import { readResults, advanceResults } from "./dom.mjs";
 import { makeReport, sectionKey } from "./parse.mjs";
 import { CwlLoginError, submitCwlLogin } from "./login.mjs";
 import { CredentialsConfigError, readLocalCredentials, resolveCredentials } from "./credentials.mjs";
-import { SubjectExportError, collectSubjects, discoverSubjects, selectSubject } from "./subjects.mjs";
+import { SubjectExportError, collectSubjects, discoverSubjects, findRequestedSubjects, selectSubject } from "./subjects.mjs";
 import { pruneOldExports, removeIfPresent, slugifyTerm } from "./retention.mjs";
 import { PeriodDiscoveryError, discoverCurrentAndFutureTerms } from "./periods.mjs";
 
@@ -29,8 +29,9 @@ const promptName = label => new RegExp(`^${escape(label)}(?:,|\\s+\\(|\\s+\\d{4}
 
 export class ExportError extends Error {}
 
-export function defaultOutputPath(campus, term, now = Date.now()) {
-  return resolve(`data/workday-exports/${campus}-${slugifyTerm(term)}-${now}.json`);
+export function defaultOutputPath(campus, term, now = Date.now(), subjects) {
+  const suffix = subjects?.length ? "-subjects" : "";
+  return resolve(`data/workday-exports/${campus}-${slugifyTerm(term)}-${now}${suffix}.json`);
 }
 
 export function academicLevels(level) {
@@ -41,7 +42,7 @@ export function optionsFromArgs(args) {
   const { values } = parseArgs({ args, strict: true, options: {
     term: { type: "string", default: "auto" }, campus: { type: "string" }, level: { type: "string", default: "all" },
     login: { type: "string", default: "manual" }, browser: { type: "string", default: process.platform === "win32" ? "msedge" : "chromium" },
-    output: { type: "string" }, limit: { type: "string" }, "max-batches": { type: "string", default: "1000" },
+    output: { type: "string" }, subjects: { type: "string" }, limit: { type: "string" }, "max-batches": { type: "string", default: "1000" },
     help: { type: "boolean", default: false },
   } });
   if (values.help) return { help: true };
@@ -59,14 +60,21 @@ export function optionsFromArgs(args) {
   if (!["all", ...DEFAULT_LEVELS, "Academic Level Not Applicable"].includes(values.level)) throw new ExportError("--level 必须是 all、Undergraduate、Graduate 或 Academic Level Not Applicable。");
   if (!["manual", "cwl"].includes(values.login)) throw new ExportError("--login 必须是 manual 或 cwl。");
   if (!["msedge", "chrome", "chromium"].includes(values.browser)) throw new ExportError("--browser 必须是 msedge、chrome 或 chromium。");
+  const subjects = values.subjects === undefined ? undefined : [...new Set(values.subjects.split(",").map(code => code.trim().toUpperCase()))];
+  for (const code of subjects ?? []) {
+    if (!/^[A-Z][A-Z0-9]+_[VO]$/.test(code)) throw new ExportError("--subjects 必须是逗号分隔的有效学科代码，例如 CPSC_V,MATH_V,STAT_V。");
+    if (values.campus !== "all" && !code.endsWith(`_${values.campus.at(-1)}`)) {
+      throw new ExportError(`--subjects 中的 ${code} 与 --campus ${values.campus} 不匹配。`);
+    }
+  }
   const positive = (value, label) => {
     if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) throw new ExportError(`${label} 必须是正整数。`);
     return Number(value);
   };
-  return { ...values, autoTerms, term: autoTerms ? undefined : term, maxBatches: positive(values["max-batches"], "--max-batches"),
+  return { ...values, subjects, autoTerms, term: autoTerms ? undefined : term, maxBatches: positive(values["max-batches"], "--max-batches"),
     limit: values.limit === undefined ? Infinity : positive(values.limit, "--limit"),
     usesDefaultOutput: values.output === undefined,
-    output: autoTerms ? undefined : values.output === undefined ? defaultOutputPath(values.campus, term) : resolve(values.output),
+    output: autoTerms ? undefined : values.output === undefined ? defaultOutputPath(values.campus, term, undefined, subjects) : resolve(values.output),
   };
 }
 
@@ -270,7 +278,7 @@ export async function saveFinalReport(options, report) {
   if (report.complete !== true) return;
 
   await removeIfPresent(`${options.output}.partial.json`);
-  if (options.usesDefaultOutput === true) {
+  if (options.usesDefaultOutput === true && !options.subjects?.length) {
     const removed = await pruneOldExports({
       dir: dirname(options.output), campus: options.campus, term: options.term, keep: 2, keepFile: options.output,
     });
@@ -342,23 +350,31 @@ async function exportTerm(page, entry, options) {
       if (reason !== "complete") { lastReport.complete = false; lastReport.captureComplete = false; }
       await save(partialPath, lastReport);
     };
-    const initial = await result.locator.evaluate(readResults);
-    let captured;
+    const fetchSubject = async (subject, saveGroup, limit) => {
+      console.log(`采集学科：${subject.label}`);
+      await selectSubject(result, subject);
+      return collect(result, { ...options, limit }, saveGroup);
+    };
+    let subjects;
+    let expectedTotal = null;
     // Large unfiltered queries may stop loading at 2000 cards. Split before
     // reaching that boundary, while preserving the original global count.
-    if (initial.total > 1500 && options.limit === Infinity) {
-      console.log(`查询共 ${initial.total} 个 Section，将按 Course Subject 分组采集。`);
-      await checkpoint(initial.rows, initial.total, "discovering-subjects", []);
-      const subjects = await discoverSubjects(result.frame, options.campus);
-      console.log(`已识别 ${subjects.length} 个学科选项。`);
-      captured = await collectSubjects(subjects, initial.total, options, async (subject, saveGroup, limit) => {
-        console.log(`采集学科：${subject.label}`);
-        await selectSubject(result, subject);
-        return collect(result, { ...options, limit }, saveGroup);
-      }, checkpoint);
+    if (options.subjects?.length) {
+      console.log(`按指定学科采集：${options.subjects.join("、")}`);
+      subjects = await findRequestedSubjects(result.frame, options.campus, options.subjects);
     } else {
-      captured = await collect(result, options, checkpoint);
+      const initial = await result.locator.evaluate(readResults);
+      if (initial.total > 1500 && options.limit === Infinity) {
+        console.log(`查询共 ${initial.total} 个 Section，将按 Course Subject 分组采集。`);
+        await checkpoint(initial.rows, initial.total, "discovering-subjects", []);
+        subjects = await discoverSubjects(result.frame, options.campus);
+        expectedTotal = initial.total;
+        console.log(`已识别 ${subjects.length} 个学科选项。`);
+      }
     }
+    const captured = subjects
+      ? await collectSubjects(subjects, expectedTotal, options, fetchSubject, checkpoint)
+      : await collect(result, options, checkpoint);
     const report = makeReport(captured.rows, options, captured.expectedTotal, captured.reason, result.bounds);
     if (captured.partitions) report.partitions = captured.partitions;
     if (captured.reason !== "complete") { report.complete = false; report.captureComplete = false; }
@@ -383,13 +399,19 @@ async function exportTerm(page, entry, options) {
 
 async function exportCurrentAndFutureTerms(page, entry, options) {
   const form = await openForm(page, entry);
-  const targets = await discoverCurrentAndFutureTerms(form, options.campus);
+  const discovered = await discoverCurrentAndFutureTerms(form, options.campus);
+  const targets = discovered.map(target => ({
+    ...target,
+    subjects: options.subjects?.filter(code => code.endsWith(`_${target.campus.at(-1)}`)),
+  })).filter(target => target.subjects === undefined || target.subjects.length);
+  const missing = options.subjects?.filter(code => !targets.some(target => target.subjects.includes(code)));
+  if (missing?.length) throw new ExportError(`未找到包含以下学科所属校区的学期：${missing.join("、")}`);
   console.log(`已发现 ${targets.length} 个校区与学期组合（Current + Future）：${targets.map(({ campus, term }) => `${term} (${campus})`).join("、")}`);
 
   const summary = [];
-  for (const { campus, term } of targets) {
+  for (const { campus, term, subjects } of targets) {
     if (page.isClosed()) break;
-    const termOptions = { ...options, campus, term, usesDefaultOutput: true, output: defaultOutputPath(campus, term) };
+    const termOptions = { ...options, campus, term, subjects, usesDefaultOutput: true, output: defaultOutputPath(campus, term, undefined, subjects) };
     const label = `${term} (${campus})`;
     console.log(`开始导出：${label}`);
     let outcome;
@@ -425,7 +447,7 @@ export async function main(args = process.argv.slice(2)) {
     throw new ExportError("参数无效。使用 --help 查看选项；用户名和密码不能作为命令行参数传入。");
   }
   if (options.help) {
-    console.log(`用法：npm run export:workday -- --campus UBC-V\n\n--campus UBC-V|UBC-O|all（必填，all 仅用于 --term auto）\n--term auto|"<学期名称>"（默认 auto，导出当前及未来学期）\n--level all|Undergraduate|Graduate|"Academic Level Not Applicable"（默认 all，只选择 ${DEFAULT_LEVELS.join(" 和 ")}）\n--login manual|cwl（默认 manual；cwl 优先读取本地配置，缺省字段在终端输入，仍需手动 MFA）\n--browser msedge|chrome|chromium（Windows 默认 msedge）\n--output <JSON 路径>（仅显式指定单个 --term 时可用，默认写入 data/workday-exports/）\n--limit <数量>（按加载批次停止，只用于测试；不足总数会标记不完整）\n--max-batches <数量>（默认 1000）`);
+    console.log(`用法：npm run export:workday -- --campus UBC-V\n\n--campus UBC-V|UBC-O|all（必填，all 仅用于 --term auto）\n--term auto|"<学期名称>"（默认 auto，导出当前及未来学期）\n--level all|Undergraduate|Graduate|"Academic Level Not Applicable"（默认 all，只选择 ${DEFAULT_LEVELS.join(" 和 ")}）\n--subjects CPSC_V,MATH_V,STAT_V（可选，只导出指定学科；后缀须匹配校区，all 按校区分配）\n--login manual|cwl（默认 manual；cwl 优先读取本地配置，缺省字段在终端输入，仍需手动 MFA）\n--browser msedge|chrome|chromium（Windows 默认 msedge）\n--output <JSON 路径>（仅显式指定单个 --term 时可用，默认写入 data/workday-exports/）\n--limit <数量>（按加载批次停止，只用于测试；不足总数会标记不完整）\n--max-batches <数量>（默认 1000）`);
     return;
   }
   if (!options.autoTerms) await prepareOutput(options);

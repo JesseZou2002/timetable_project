@@ -4,7 +4,7 @@
 
 若文件显示 `stopReason: "no-new-results"`、`capturedSectionCount: 2000`，而预计数量更大，表示滚动后连续三批没有新增卡片；不是课程解析的 `issues` 使脚本停止。该现象疑似单次大查询的加载上限，单纯提高 `--max-batches` 无法解决。
 
-当前脚本对超过 1500 条、且未指定 `--limit` 的查询，自动按 Course Subject 分组采集：先完整枚举所选校区的学科选项，再逐组查询，按 Workday Section reference 合并去重，并与最初未筛选的总数核对。沿用原来的运行命令即可。`--limit` 仍走普通滚动，方便快速检查。
+未指定 `--subjects` 时，脚本对超过 1500 条、且未指定 `--limit` 的查询，自动按 Course Subject 分组采集：先完整枚举所选校区的学科选项，再逐组查询，按 Workday Section reference 合并去重，并与最初未筛选的总数核对。仅指定 `--limit` 时使用普通滚动，方便快速检查。
 
 输出增加 `partitions`，记录每组的 `subject`、`expectedSectionCount`、`capturedSectionCount` 和 `stopReason`。某组不完整时停止并保留检查点，原因是 `subject-incomplete`；所有学科处理后总数仍不一致则为 `subject-count-mismatch`。只有分组采集成功且合并数量与原始总数一致，才会标记采集完整。单个学科本身过大或页面加载失败时，仍可能无法完整导出；请检查对应分组。
 
@@ -55,6 +55,14 @@ npm.cmd run export:workday -- --term "2026-27 Winter Term 1" --campus UBC-V --lo
 
 默认 `--level all` 只选择 Undergraduate 和 Graduate。可用 `--level Undergraduate`、`--level Graduate` 或 `--level "Academic Level Not Applicable"` 单独指定层级。脚本会确认每个指定层级的选择。导出的完整性以你的账号在本次筛选条件下可见的结果为准。
 
+使用 `--subjects` 可直接在 Course Subject 中搜索并导出指定学科：
+
+```powershell
+npm.cmd run export:workday -- --campus UBC-V --subjects "CPSC_V,MATH_V,STAT_V"
+```
+
+学科代码以逗号分隔，脚本会去除首尾空格、转为大写并去重。选择单个校区时，代码须使用对应的 `_V` 或 `_O` 后缀。自动模式使用 `--campus all` 时，每个学期只处理所属校区的指定学科，并跳过没有指定学科的校区。所有指定学科均采集完整时，导出以合并去重后的班次数量作为完整性校验的总数。
+
 建议先进行一批数据的检查：
 
 ```powershell
@@ -69,9 +77,11 @@ npm.cmd run export:workday -- --term "2026-27 Winter Term 1" --campus UBC-V --li
 
 默认路径按校区和学期各保留两份导出。脚本先原子写入新文件，只有 `complete: true` 时才清理同组时间戳最早的多余文件及其检查点。其他校区、其他学期和不含学期的旧版文件名不参与清理。使用 `--output` 指定路径时，脚本拒绝覆盖已有输出，且不会扫描该目录或清理其他导出。
 
+学科筛选导出的默认文件名为 `<campus>-<termSlug>-<timestamp>-subjects.json`，保存时保留所有已有导出。如果要将完整的学科筛选导出导入数据库，可通过 `import:workday -- --file <路径>` 指定文件。导入会替换该校区和学期已有的班次数据。
+
 JSON 包含：
 
-- `selection`：实际选择的校区、学期、课程层级和日期范围。
+- `selection`：实际选择的校区、学期、课程层级和日期范围。学科筛选导出还包含 `subjects`。
 - `expectedSectionCount`、`capturedSectionCount`：页面显示的总数与去重后的采集数量。
 - `complete`：数量一致且所有记录均转换为 Section。它不代表其他学期、校区和层级，也不表示补齐了教师等详情字段。
 - `captureComplete`：原始记录数量是否与页面总数一致。

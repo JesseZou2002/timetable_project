@@ -1,13 +1,20 @@
+import { errors } from "playwright";
+import { calendarSubjectUrl, normalizeCourseCode, plainText } from "../../src/services/calendar-parser.ts";
 import { readResults } from "./dom.mjs";
 import { sectionKey } from "./parse.mjs";
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const MENU = { name: "Search Results, Options Expanded", exact: true };
+const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export class SubjectExportError extends Error {}
 
-async function searchSubjects(input, label) {
+async function closeSubjectMenu(input) {
   await input.dispatchEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27 });
+}
+
+async function searchSubjects(input, label) {
+  await closeSubjectMenu(input);
   await input.fill(label);
   // This Workday prompt still uses the legacy keyCode/which fields.
   await input.dispatchEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
@@ -44,7 +51,7 @@ export async function discoverSubjects(frame, campus) {
     if (total !== null && found.size === total) {
       const subjects = [...found.values()].sort((a, b) => a.position - b.position).map(({ label, id }) => ({ label, id }));
       if (new Set(subjects.map(item => item.id)).size !== total) throw new SubjectExportError("Course Subject 标识重复，无法安全分组。");
-      await input.dispatchEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27 });
+      await closeSubjectMenu(input);
       return subjects;
     }
     stalled = found.size === before ? stalled + 1 : 0;
@@ -55,6 +62,68 @@ export async function discoverSubjects(frame, campus) {
     await pause(150);
   }
   throw new SubjectExportError(`Course Subject 枚举不完整：${found.size}/${total ?? "未知"}，已停止。`);
+}
+
+export async function resolveSubjectDisplayName(code, fetchFn = fetch) {
+  const subject = normalizeCourseCode(code);
+  const response = await fetchFn(calendarSubjectUrl(subject), { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new SubjectExportError(`无法读取 UBC Academic Calendar 学科：${subject}（HTTP ${response.status}）`);
+  }
+
+  const heading = new RegExp(`^${subject}\\s*:\\s*(.+)$`, "i");
+  const html = await response.text();
+  for (const [, contents] of html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2\s*>/gi)) {
+    const match = heading.exec(plainText(contents));
+    if (match) return match[1];
+  }
+  throw new SubjectExportError(`未在 UBC Academic Calendar 中找到学科名称：${subject}`);
+}
+
+function subjectLabelPatterns(code, displayName, city) {
+  const codePattern = `\\b${escape(code)}\\b`;
+  if (!displayName) return [codePattern];
+  const name = escape(displayName);
+  const campus = `\\(${city}\\)`;
+  return [`^${name}\\s+${campus}$`, `^${name}$`, `^${name}(?![\\p{L}\\p{N}_]).*${campus}`, codePattern];
+}
+
+export async function findRequestedSubjects(frame, campus, requestedCodes, { fetchFn = fetch } = {}) {
+  const input = frame.getByRole("group", { name: "Course Subject", exact: true }).last().getByRole("textbox");
+  const menu = frame.getByRole("menu", MENU);
+  const empty = menu.getByText(/^(?:0 item\(s\)|no (?:items|options|results)(?: to display| available| found)?\.?)$/i);
+  const city = campus === "UBC-V" ? "Vancouver" : "Okanagan";
+  const found = [];
+  for (const code of requestedCodes) {
+    const displayName = await resolveSubjectDisplayName(code, fetchFn).catch(() => null);
+    const description = displayName ? `${code}（${displayName}）` : code;
+    const patterns = subjectLabelPatterns(code, displayName, city);
+    const options = menu.getByRole("menuitemradio", { name: new RegExp(patterns.join("|"), "iu") }).filter({ visible: true });
+    try {
+      // Search the bare name so the prompt can show options with either label format.
+      await searchSubjects(input, displayName ?? code);
+      await options.or(empty).first().waitFor({ state: "visible", timeout: 30000 });
+      const choices = await options.evaluateAll(nodes => nodes.map(node => ({
+        label: node.getAttribute("aria-label"), id: node.id,
+      })).filter(({ label }) => label));
+      // Resolve higher priority labels first, regardless of Workday's result order.
+      const matches = patterns.map(pattern => {
+        const labelPattern = new RegExp(pattern, "iu");
+        return choices.filter(({ label }) => labelPattern.test(label.trim()));
+      }).find(group => group.length);
+      if (!matches) throw new SubjectExportError(`未在 Course Subject 中找到学科：${description}`);
+      if (matches.length !== 1) throw new SubjectExportError(`Course Subject 中有多个选项匹配学科：${description}`);
+      if (!matches[0].id) throw new SubjectExportError(`无法读取 Course Subject 学科选项：${description}`);
+      found.push(matches[0]);
+    } catch (error) {
+      if (error instanceof errors.TimeoutError) throw new SubjectExportError(`未在 Course Subject 中找到学科：${description}`);
+      throw error;
+    } finally {
+      await closeSubjectMenu(input);
+    }
+  }
+  return found;
 }
 
 async function changeFilter(result, action) {
@@ -124,6 +193,7 @@ export async function selectSubject(result, subject) {
 /** Merge by Workday reference; totals of individual groups must also agree. */
 export async function collectSubjects(subjects, expectedTotal, options, fetchSubject, checkpoint = async () => {}) {
   const unique = new Map(); const partitions = [];
+  const isSubset = expectedTotal === null;
   let reason = "subject-count-mismatch";
   for (const subject of subjects) {
     const captured = await fetchSubject(subject, async rows => {
@@ -132,16 +202,20 @@ export async function collectSubjects(subjects, expectedTotal, options, fetchSub
     }, Math.max(1, options.limit - unique.size));
     for (const row of captured.rows) unique.set(sectionKey(row), row);
     partitions.push({ subject: subject.label ?? subject, subjectReference: subject.id ?? null, expectedSectionCount: captured.expectedTotal, capturedSectionCount: captured.rows.length, stopReason: captured.reason });
-    if (unique.size > expectedTotal) { reason = "count-mismatch"; break; }
+    if (!isSubset && unique.size > expectedTotal) { reason = "count-mismatch"; break; }
     if (captured.reason !== "complete" || captured.rows.length !== captured.expectedTotal) {
-      reason = captured.reason === "requested-limit" ? "requested-limit" : "subject-incomplete";
+      reason = !isSubset && captured.reason === "requested-limit" ? "requested-limit" : "subject-incomplete";
       break;
     }
-    if (unique.size === expectedTotal) { reason = "complete"; break; }
+    if (isSubset ? partitions.length === subjects.length : unique.size === expectedTotal) {
+      reason = "complete";
+      break;
+    }
     if (unique.size >= options.limit) { reason = "requested-limit"; break; }
     await checkpoint([...unique.values()], expectedTotal, "in-progress", partitions);
   }
   const rows = [...unique.values()];
+  if (isSubset && reason === "complete") expectedTotal = rows.length;
   await checkpoint(rows, expectedTotal, reason, partitions);
   return { rows, expectedTotal, reason, partitions };
 }
