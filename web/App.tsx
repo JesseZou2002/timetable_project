@@ -5,6 +5,7 @@ import { api, RequestError } from "./api.js";
 import { addDays, dayEvents, localToday, minutes, monday } from "./calendar.js";
 import { toggleSection } from "./selection.js";
 import { AccountMenu } from "./AccountMenu.js";
+import { RequirementsModal } from "./RequirementsModal.js";
 
 const palette = ["#437562", "#677BB0", "#BD8550", "#9B6D9C", "#58858F"];
 const componentNames = { LECTURE: "Lecture", LAB: "Lab", TUTORIAL: "Tutorial", SEMINAR: "Seminar", OTHER: "Other" };
@@ -46,6 +47,7 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [requirementsCourse, setRequirementsCourse] = useState<Course | null>(null);
   const [link, setLink] = useState<WorkdayLink | null>(null);
   const [linkError, setLinkError] = useState("");
   const [newPlan, setNewPlan] = useState(false);
@@ -170,7 +172,12 @@ export function App() {
           </div>
           <div className="catalog-list">
             {loading ? <div className="empty-sidebar" role="status">正在加载课程…</div> : !shownCourses.length ? <div className="empty-sidebar">{courses.length ? "没有找到课程，换个关键词试试。" : "此学期暂无可选课程。"}</div> : shownCourses.map(course => <article className="course-card" key={course.id}>
-              <div className="flex items-center justify-between gap-2"><h3 className="course-code"><span className="course-dot" style={{ backgroundColor: colorFor(course.id) }} />{course.code}</h3><span className="text-xs text-stone-400">{course.credits ?? "—"} 学分</span></div>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="course-code"><span className="course-dot" style={{ backgroundColor: colorFor(course.id) }} />{course.code}</h3>
+                <span className="text-xs text-stone-500 ml-auto">{course.credits ?? "—"} 学分</span>
+                <button className="requirements-entry" aria-label={`查看 ${course.code} 先修要求`}
+                  onClick={event => { event.stopPropagation(); setRequirementsCourse(course); }}>查看先修</button>
+              </div>
               <p className="text-xs text-stone-500 mt-2 mb-4">{course.title}</p>
               <div className="space-y-3">{componentOrder.map(component => {
                 const group = sections.filter(s => s.courseId === course.id && s.component === component);
@@ -242,9 +249,11 @@ export function App() {
     {selected && selectedSection && selectedCourse && <Modal title={selectedCourse.code} onClose={() => setSelectedId(null)}>
       <p className="text-stone-500 text-sm mb-5">{selectedCourse.title}</p>
       <div className="detail-grid"><span>班次</span><strong>{componentNames[selectedSection.component]} · {selectedSection.code}</strong><span>教师</span><strong>{selectedSection.instructors.join(", ") || "待公布"}</strong><span>上课安排</span><div>{selectedSection.meetings.length ? selectedSection.meetings.map(m => <p key={m.id}>{weekdays[m.dayOfWeek - 1]} {m.startTime}–{m.endTime}<small className="block text-stone-400">{m.location ?? "地点待定"}</small></p>) : <p>{weekdayLabel(selectedSection)}</p>}</div></div>
+      <button className="secondary-button mt-5" onClick={() => setRequirementsCourse(selectedCourse)}>查看先修要求</button>
       {link && <p className="text-xs leading-6 text-stone-500 bg-stone-50 rounded-xl p-4 mt-5">{link.message}</p>}
       {linkError && <p role="alert" className="text-sm text-red-700 mt-4">{linkError}</p>}
       <div className="flex justify-between items-center gap-4 mt-6"><button className="remove-button" disabled={busy} onClick={() => schedule && void mutate(() => api.remove(schedule, selected.id))}>移出课表</button>{link ? <a className="primary-button" href={link.url} target="_blank" rel="noopener noreferrer">Open in Workday <Icon name="arrow" /></a> : <span className="text-xs text-stone-400">{linkError ? "链接暂不可用" : "正在获取链接…"}</span>}</div>
     </Modal>}
+    {requirementsCourse && <RequirementsModal key={requirementsCourse.id} course={requirementsCourse} onClose={() => setRequirementsCourse(null)} />}
   </div>;
 }

@@ -1,8 +1,8 @@
-import type { ApiListResponse, ApiResponse, AuthStatus, Course, Schedule, Section, Term, WorkdayLink } from "../src/models/index.js";
+import type { ApiListResponse, ApiResponse, AuthStatus, Course, CourseRequirementDetail, Schedule, Section, Term, WorkdayLink } from "../src/models/index.js";
 
 export class RequestError extends Error {
   code: string;
-  constructor(message: string, code: string) { super(message); this.code = code; }
+  constructor(message: string, code: string, readonly status?: number) { super(message); this.code = code; }
 }
 
 async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -10,9 +10,20 @@ async function request<T>(path: string, method = "GET", body?: unknown): Promise
     method, credentials: "same-origin",
     ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
-  const result = await response.json();
-  if (!response.ok) throw new RequestError(result.error?.message ?? "请求失败，请重试。", result.error?.code ?? "INTERNAL_ERROR");
-  return result as T;
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw new RequestError(result?.error?.message ?? "请求失败，请重试。", result?.error?.code ?? "INTERNAL_ERROR", response.status);
+  }
+  return await response.json() as T;
+}
+
+export async function getCourseRequirement(code: string): Promise<CourseRequirementDetail | null> {
+  try {
+    return (await request<ApiResponse<CourseRequirementDetail>>(`/requirements/${encodeURIComponent(code)}`)).data;
+  } catch (error) {
+    if (error instanceof RequestError && error.status === 404) return null;
+    throw error;
+  }
 }
 
 async function all<T>(path: string): Promise<T[]> {
