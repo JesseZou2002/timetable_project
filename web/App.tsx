@@ -202,13 +202,13 @@ export function App() {
   return <div className="app-shell">
     <header className="site-header">
       <a href="/" className="brand"><span className="brand-mark"><Icon name="calendar" /></span><span>{t("app.brand")}<span className="brand-dot">.</span></span></a>
-      <span className="header-divider" /><span className="text-sm text-stone-500 hidden sm:block">{t("app.tagline")}</span>
+      <span className="header-divider" /><span className="header-tagline">{t("app.tagline")}</span>
       <div className="header-account">{term?.dataSource === "sample" && <span className="demo-badge hidden lg:flex"><span className="status-dot" />{t("app.demo")}</span>}<LanguageSwitcher /><AccountMenu /></div>
     </header>
 
     <main className="page-wrap">
       <div className="page-heading">
-        <div><p className="eyebrow">{t("app.eyebrow")}</p><h1>{t("app.title")}</h1><p className="text-sm text-stone-500 mt-2">{t("app.subtitle")}</p></div>
+        <div className="page-intro"><p className="eyebrow">{t("app.eyebrow")}</p><h1>{t("app.title")}</h1><p className="page-subtitle">{t("app.subtitle")}</p></div>
         <label className="term-control"><span>{t("app.term")}</span><select value={termId} disabled={loading || busy || !terms.length} onChange={e => { setPlans([]); setPlanId(""); setPlanAction(null); setTermId(e.target.value); }}>
           {!terms.length && <option value="">{loading ? t("common.loading") : t("app.noTerms")}</option>}{terms.map(term => <option key={term.id} value={term.id}>{term.id === "term_demo" && term.dataSource === "sample" ? t("sample.term") : term.name}</option>)}
         </select></label>
@@ -226,7 +226,7 @@ export function App() {
             {loading ? <div className="empty-sidebar" role="status">{t("catalog.loading")}</div> : !shownCourses.length ? <div className="empty-sidebar">{t(courses.length ? "catalog.noMatches" : "catalog.empty")}</div> : shownCourses.map(course => <article className="course-card" key={course.id}>
               <div className="flex items-center justify-between gap-2">
                 <h3 className="course-code"><span className="course-dot" style={{ backgroundColor: colorFor(course.id) }} />{course.code}</h3>
-                <span className="text-xs text-stone-500 ml-auto">{t("common.credits", { count: course.credits ?? "—" })}</span>
+                <span className="course-credits text-xs text-stone-500 ml-auto">{t("common.credits", { count: course.credits ?? "—" })}</span>
                 <button className="requirements-entry" aria-label={t("course.viewRequirementsFor", { course: course.code })}
                   onClick={event => { event.stopPropagation(); setRequirementsCourse(course); }}>{t("course.viewRequirements")}</button>
               </div>
