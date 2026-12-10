@@ -2,7 +2,7 @@
 
 [中文](./README.md) | English
 
-A TypeScript implementation of the [API contract](./API.en.md) and [data model](./src/models/domain.ts). It includes a [service with 14 operations](./src/services/timetable.ts), [HTTP routes](./src/http/app.ts), [runtime validation](./src/services/validation.ts), conflict detection, and Workday link resolution.
+A TypeScript implementation of the [API spec](./API.en.md) and [data model](./src/models/domain.ts). It includes a [service with 14 operations](./src/services/timetable.ts), [HTTP routes](./src/http/app.ts), [runtime validation](./src/services/validation.ts), conflict detection, and Workday link resolution.
 
 The [React frontend](./web/App.tsx) uses TypeScript, Tailwind CSS, and a custom weekly calendar. You can search for courses, add or remove sections, manage multiple plans, and browse week by week. Overlapping classes appear side by side, with warnings for conflicts and separate listings for classes whose times are still to be announced. The app also links to Workday. Schedules are saved through the same-origin HTTP API and restored when you reload within the same session.
 
