@@ -361,7 +361,7 @@ async function exportTerm(page, entry, options) {
     // reaching that boundary, while preserving the original global count.
     if (options.subjects?.length) {
       console.log(`按指定学科采集：${options.subjects.join("、")}`);
-      subjects = await findRequestedSubjects(result.frame, options.subjects);
+      subjects = await findRequestedSubjects(result.frame, options.campus, options.subjects);
     } else {
       const initial = await result.locator.evaluate(readResults);
       if (initial.total > 1500 && options.limit === Infinity) {

@@ -25,7 +25,7 @@ const namedEntities: Readonly<Record<string, string>> = {
   agrave: "à", egrave: "è", ecirc: "ê", ccedil: "ç", ouml: "ö", uml: "¨",
 };
 
-function plainText(html: string): string {
+export function plainText(html: string): string {
   return html.replace(/<!--[\s\S]*?-->/g, "").replace(/<br\b[^>]*>/gi, " ").replace(/<[^>]+>/g, "")
     .replace(/&(#(?:x[\da-f]+|\d+)|[a-z][a-z\d]*);/gi, (entity, name: string) => {
       if (!name.startsWith("#")) return Object.hasOwn(namedEntities, name) ? namedEntities[name]! : entity;

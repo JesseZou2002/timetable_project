@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { errors } from "playwright";
-import { SubjectExportError, collectSubjects, discoverSubjects, findRequestedSubjects } from "../scripts/workday/subjects.mjs";
+import { SubjectExportError, collectSubjects, discoverSubjects, findRequestedSubjects, resolveSubjectDisplayName } from "../scripts/workday/subjects.mjs";
 import { readResults } from "../scripts/workday/dom.mjs";
 
 const rows = (start, end) => Array.from({ length: end - start }, (_, i) => ({ reference: `section-${start + i}` }));
@@ -71,6 +71,38 @@ test("a subset remains incomplete if a requested group stops or reports a mismat
   }
 });
 
+function mockCalendar(headings) {
+  return async url => {
+    const heading = headings[url.split("/").at(-1)];
+    return heading
+      ? { ok: true, text: async () => `<h2>Unrelated heading</h2><h2 class="subject"><span>${heading}</span></h2>` }
+      : { ok: false, status: 404 };
+  };
+}
+
+test("Calendar resolution uses the subject's campus and decodes the matching h2", async () => {
+  const headers = {
+    cpscv: "CPSC_V: Computer Science",
+    mathv: "MATH_V: Mathematics",
+    statv: "STAT_V: Statistics",
+    testso: "<b>TESTS_O</b>: Hist&#111;ry &amp;&nbsp;Culture &#x2013; &#201;tudes",
+  };
+  const fetchCalendar = mockCalendar(headers);
+  for (const [code, expected] of [
+    ["CPSC_V", "Computer Science"], ["MATH_V", "Mathematics"], ["STAT_V", "Statistics"],
+    ["TESTS_O", "History & Culture – Études"],
+  ]) {
+    const expectedCampus = code.endsWith("_V") ? "vancouver" : "okanagan";
+    const expectedSlug = code.replace("_", "").toLowerCase();
+    assert.equal(await resolveSubjectDisplayName(code, async url => {
+      assert.equal(url, `https://${expectedCampus}.calendar.ubc.ca/course-descriptions/subject/${expectedSlug}`);
+      return fetchCalendar(url);
+    }), expected);
+  }
+  await assert.rejects(resolveSubjectDisplayName("CPSC_V", mockCalendar({ cpscv: "MATH_V: Mathematics" })),
+    { constructor: SubjectExportError, message: /CPSC_V/ });
+});
+
 function mockSubjectSearch(results) {
   const searches = [];
   const keys = [];
@@ -91,11 +123,9 @@ function mockSubjectSearch(results) {
             if (!matches().length && results[searches.at(-1)] === undefined) throw new errors.TimeoutError();
           } }) };
         },
-        count: async () => matches().length,
-        evaluate: async read => {
-          const { label, id } = matches()[0];
-          return read({ id, getAttribute: attribute => attribute === "aria-label" ? label : null });
-        },
+        evaluateAll: async read => read(matches().map(({ label, id }) => ({
+          id, getAttribute: attribute => attribute === "aria-label" ? label : null,
+        }))),
       };
     },
   };
@@ -103,22 +133,65 @@ function mockSubjectSearch(results) {
   return { frame, searches, keys };
 }
 
-test("targeted lookup searches each code and uses exact matches in option labels", async () => {
+test("targeted lookup falls back to exact codes when the Calendar lookup fails", async () => {
   const computing = { id: "cpsc", label: "CPSC_V - Computer Science (Vancouver)" };
   const math = { id: "math", label: "Mathematics (MATH_V)" };
   const { frame, searches, keys } = mockSubjectSearch({
     CPSC_V: [{ id: "other", label: "ACPSC_V - Other" }, computing],
     MATH_V: [math],
   });
-  assert.deepEqual(await findRequestedSubjects(frame, ["CPSC_V", "MATH_V"]), [computing, math]);
+  assert.deepEqual(await findRequestedSubjects(frame, "UBC-V", ["CPSC_V", "MATH_V"], { fetchFn: mockCalendar({}) }),
+    [computing, math]);
   assert.deepEqual(searches, ["CPSC_V", "MATH_V"]);
   assert.deepEqual(keys.map(([, key]) => key), ["Escape", "Enter", "Enter", "Escape", "Escape", "Enter", "Enter", "Escape"]);
+});
+
+test("targeted lookup searches by Calendar name and prefers exact Workday labels", async () => {
+  const computing = { id: "cpsc", label: "COMPUTER SCIENCE (Vancouver)" };
+  const math = { id: "math", label: "Mathematics (Vancouver)" };
+  const statistics = { id: "stat", label: "Statistics (Vancouver)" };
+  const { frame, searches } = mockSubjectSearch({
+    "Computer Science": [
+      { id: "applied", label: "Applied Computer Science (Vancouver)" },
+      { id: "wrong-campus", label: "Computer Science (Okanagan)" },
+      { id: "suffix", label: "Computer Science Special Topics (Vancouver)" },
+      { id: "code", label: "Legacy CPSC_V - Computer Science" },
+      { id: "bare", label: "Computer Science" },
+      computing,
+    ],
+    Mathematics: [{ id: "topics", label: "Mathematics Special Topics (Vancouver)" }, math],
+    Statistics: [{ id: "applied-stats", label: "Applied Statistics (Vancouver)" }, statistics],
+  });
+  const fetchFn = mockCalendar({
+    cpscv: "CPSC_V: Computer Science", mathv: "MATH_V: Mathematics", statv: "STAT_V: Statistics",
+  });
+  assert.deepEqual(await findRequestedSubjects(frame, "UBC-V", ["CPSC_V", "MATH_V", "STAT_V"], { fetchFn }),
+    [computing, math, statistics]);
+  assert.deepEqual(searches, ["Computer Science", "Mathematics", "Statistics"]);
+});
+
+test("targeted lookup uses the requested city and reports the Calendar name for missing options", async () => {
+  const fetchFn = mockCalendar({ cosco: "COSC_O: Computer Science", matho: "MATH_O: Mathematics" });
+  const computing = { id: "cosc", label: "Computer Science, Faculty of Science (Okanagan)" };
+  const unrelated = { id: "applied", label: "Applied Computer Science (Okanagan)" };
+  const otherCampus = { id: "van", label: "Computer Science (Vancouver)" };
+  const math = { id: "math", label: "Mathematics" };
+  const matching = mockSubjectSearch({
+    "Computer Science": [unrelated, otherCampus, computing],
+    Mathematics: [{ id: "topics", label: "Mathematics Special Topics (Okanagan)" }, math],
+  });
+  assert.deepEqual(await findRequestedSubjects(matching.frame, "UBC-O", ["COSC_O", "MATH_O"], { fetchFn }),
+    [computing, math]);
+
+  const missing = mockSubjectSearch({ "Computer Science": [unrelated, otherCampus] });
+  await assert.rejects(findRequestedSubjects(missing.frame, "UBC-O", ["COSC_O"], { fetchFn }),
+    { constructor: SubjectExportError, message: "未在 Course Subject 中找到学科：COSC_O（Computer Science）" });
 });
 
 test("targeted lookup reports missing codes and closes the menu", async () => {
   for (const results of [{ MISSING_V: [] }, {}]) {
     const { frame, keys } = mockSubjectSearch(results);
-    await assert.rejects(findRequestedSubjects(frame, ["MISSING_V"]),
+    await assert.rejects(findRequestedSubjects(frame, "UBC-V", ["MISSING_V"], { fetchFn: mockCalendar({}) }),
       { constructor: SubjectExportError, message: "未在 Course Subject 中找到学科：MISSING_V" });
     assert.deepEqual(keys.at(-1), ["keydown", "Escape"]);
   }
