@@ -1,85 +1,85 @@
-# Timetable Planner API 设计文档
+# Timetable Planner API Design
 
-中文 | [English](./API.en.md)
+English | [中文](./API.zh.md)
 
-版本：0.1.0  
-日期：2026-11-07  
+- Version 0.1.0
+- Dated 2026-11-07
 
-## 1. 需求与范围
+## 1. Requirements and scope
 
-初期目标：**“点击 timetable 中编辑好的课之后跳转到 Workday 手动选课。”**
+The initial goal is to **click a course in an edited timetable and open Workday to register manually**.
 
-核心流程：选择学期 → 搜索课程 → 选择 Section → 编辑并保存课表 → 点击课程 → 打开 Workday → 用户手动选课。
+The main workflow is to select a term, search for a course, select a section, edit and save the schedule, and click the course to open Workday and register manually.
 
-本版定义课程查询、Section 查询、课表增删改查、冲突提示及 Workday 跳转信息。多个课表方案、冲突检测、本地持久化是便于实现这一流程的设计建议，并非你已单独确认的需求。暂不包含自动注册课程、同步 Workday Saved Schedule、自动排课、课程推荐或 CWL 登录代理。
+This version defines course and section queries, schedule management, conflict warnings, and Workday link information. Multiple schedule plans, conflict detection, and local persistence are design proposals to support this workflow and are pending separate confirmation. Automatic registration, Workday Saved Schedule synchronization, automatic scheduling, course recommendations, and proxying CWL sign-in are outside the scope of this version.
 
-**本文是接口契约；已实现对应 service 和本地开发用 HTTP API，启动及调用方式见 [README](./README.md)。** 所有课程、Section、日期和 ID 示例均为虚构测试数据，不代表真实开课或可注册状态。尚未确认课程数据来源及稳定的 Section 直达链接。
+**This document defines the API contract. The service and the HTTP API for local development are implemented. See the [README](./README.md) for startup and usage instructions.** All example courses, sections, dates, and IDs are fictional test data and do not reflect actual offerings or registration availability. The course data source and the availability of stable direct section links remain unconfirmed.
 
-## 2. 实现方式
+## 2. Implementation approach
 
-建议前端采用 React + TypeScript + Next.js。为保持第一版简单，将课程和课表操作封装为异步 service；课程目录先读取测试 JSON，课表先保存在 localStorage。本文同时定义后续可采用的 HTTP 映射，接入 Next.js Route Handlers 时可保持相同的数据模型。
+The recommended frontend stack is React, TypeScript, and Next.js. To keep the first version simple, expose course and schedule operations through an asynchronous service. Start with a course catalog loaded from test JSON and store schedules in localStorage. This document also defines an HTTP mapping that can use the same data models when integrated with Next.js Route Handlers.
 
-| 模块 | 第一版本地实现 | 后续 HTTP 实现 |
+| Module | Initial local implementation | HTTP implementation |
 | --- | --- | --- |
-| 课程目录 | 只读测试 JSON，按学期查询 | `/api/v1/terms`、`/courses`、`/sections` |
-| 课表保存 | localStorage，通过 service 访问 | `/api/v1/schedules` |
-| 冲突检查 | 前端纯函数 | 写入课表时服务端复核 |
-| Workday 跳转 | 由受信课程目录解析目标链接 | 返回跳转信息的只读接口 |
+| Course catalog | Read-only test JSON queried by term | `/api/v1/terms`, `/courses`, `/sections` |
+| Schedule storage | localStorage accessed through the service | `/api/v1/schedules` |
+| Conflict detection | Pure frontend function | Recheck on the server when writing schedules |
+| Workday links | Resolve the destination from the trusted course catalog | Read-only endpoint that returns link information |
 
-本地 service 的参数和返回数据与下文相同；没有 HTTP 状态码时，抛出包含同样 `code`、`message`、`details` 的业务错误。本地版本不需要启动后端，也不需要数据库。
+The local service takes the same arguments and returns the same data described below. It throws domain errors with the same `code`, `message`, and `details` in place of HTTP status codes. The local version runs without a backend or database.
 
-### 保存边界
+### Storage boundaries
 
-- localStorage key：`ubc-timetable:v1`，值为 `{ schemaVersion: 1, schedules: Schedule[] }`。
-- 本地数据仅属于当前浏览器和站点；刷新后保留，清理浏览器数据后丢失，不支持跨设备同步。
-- 写入前校验结构；存储损坏时报 `STORAGE_CORRUPTED`，保留原值供恢复；存储不可用或空间不足时报 `STORAGE_UNAVAILABLE`，不得提示保存成功。
-- **若启用 HTTP 课表持久化，必须先实现用户或匿名会话隔离。** 建议以服务端生成的随机匿名会话配合 HttpOnly、SameSite=Lax Cookie 标识所有者，生产环境启用 Secure；写请求校验 Origin。禁止接受请求中的 `ownerId`，禁止仅凭课表 ID 访问他人的数据。无会话返回 401，非本人的资源统一返回 404。
-- HTTP 实现使用匿名会话隔离课表。先同源调用 `POST /api/v1/sessions`，新会话返回 201，已有会话返回 200，响应为 `{ data: { expiresAt: string } }`。令牌通过 HttpOnly Cookie 下发，默认自创建起有效 30 天，HTTPS 来源设置 Secure。设置 `DATABASE_URL` 时，PostgreSQL 中的会话和课表可在服务重启后继续访问。未设置时，服务器在内存中保存会话和课表。完整约定见 [README](./README.md#匿名会话约定)。
+- The localStorage key is `ubc-timetable:v1` and its value is `{ schemaVersion: 1, schedules: Schedule[] }`.
+- Local data is scoped to the current browser and site. It survives reloads, is lost when browser data is cleared, and does not sync across devices.
+- Validate the data structure before writing. If stored data is corrupt, report `STORAGE_CORRUPTED` and preserve the original value for recovery. If storage is unavailable or full, report `STORAGE_UNAVAILABLE` and do not indicate that the save succeeded.
+- **Before enabling schedule persistence over HTTP, implement isolation by user or anonymous session.** The recommended approach identifies the owner with a random server-generated anonymous session and an HttpOnly, SameSite=Lax cookie. Enable Secure in production and validate the Origin of write requests. Reject `ownerId` in requests and prevent access to another owner's data by schedule ID alone. Return 401 for a missing session and 404 for any resource the caller does not own.
+- The HTTP implementation isolates schedules using anonymous sessions. First call `POST /api/v1/sessions` from the same origin. A new session returns 201 and an existing session returns 200, with `{ data: { expiresAt: string } }` in both cases. The token is issued in an HttpOnly cookie, is valid for 30 days from creation by default, and is marked Secure for HTTPS origins. With `DATABASE_URL` set, sessions and schedules stored in PostgreSQL remain accessible after a server restart. Otherwise, the server stores sessions and schedules in memory. See the [README](./README.md#anonymous-sessions) for the full contract.
 
-## 3. 通用约定
+## 3. General conventions
 
-- HTTP Base URL：`/api/v1`，请求和响应使用 `application/json`（204 无响应体）。
-- ID 为不透明字符串，客户端不得从 ID 推导学期、课程或 Workday URL。
-- 时间戳使用 UTC RFC 3339，例如 `2026-11-07T21:00:00Z`；上课日期和钟点按学期的 IANA 时区解释。UBC Vancouver 示例为 `America/Vancouver`，不能写死 UTC 偏移。
-- 星期采用 ISO 8601：1 为周一，7 为周日；时间采用 24 小时制 `HH:mm`。
-- 列表采用 `page`（默认 1，最小 1）、`pageSize`（默认 20，范围 1–100）。排序固定为各接口指定字段升序，再按 ID 升序。
-- JSON 对象拒绝未知写入字段，避免拼写错误被静默忽略；缺少必填字段、字段类型错误或语义校验失败返回 422，JSON 语法错误及无效查询参数返回 400。
-- 成功单对象响应：`{ "data": object }`；列表响应：`{ "data": [], "meta": { "page": 1, "pageSize": 20, "total": 0 } }`。空列表正常返回 200。
-- 更新采用原子操作；失败不修改已有课表。课表的每次成功写入均增加 `version` 并更新 `updatedAt`。
+- The HTTP base URL is `/api/v1`. Requests and responses use `application/json`. A 204 response has no body.
+- IDs are opaque strings. Clients must never infer a term, course, or Workday URL from an ID.
+- Timestamps use UTC RFC 3339, for example `2026-11-07T21:00:00Z`. Interpret class dates and times in the term's IANA time zone. The UBC Vancouver example uses `America/Vancouver`. Avoid hard-coding a UTC offset.
+- Weekdays follow ISO 8601, where 1 is Monday and 7 is Sunday. Times use the 24-hour `HH:mm` format.
+- Lists use `page` (default 1, minimum 1) and `pageSize` (default 20, range 1–100). Each endpoint specifies the primary sort fields, which are sorted in ascending order, followed by ID in ascending order.
+- JSON objects in write requests reject unknown fields so typos surface as errors. Missing required fields, incorrect field types, and failed semantic validation return 422. Invalid JSON syntax or query parameters return 400.
+- A successful single-object response has the form `{ "data": object }`. A list response has the form `{ "data": [], "meta": { "page": 1, "pageSize": 20, "total": 0 } }`. Empty lists return 200.
+- Updates are atomic. A failed update leaves the existing schedule intact. Each successful write to a schedule increments `version` and updates `updatedAt`.
 
-错误格式：
+Errors use the following format.
 
 ```json
 {
   "error": {
     "code": "TERM_MISMATCH",
-    "message": "所选 Section 与课表不属于同一学期。",
+    "message": "The selected section and the schedule belong to different terms.",
     "details": { "sectionId": "sec_demo_101", "field": "sectionId" }
   }
 }
 ```
 
-## 4. 数据模型
+## 4. Data models
 
-下列 TypeScript 定义是接口数据形状说明。对应的代码定义见 [领域模型](./src/models/domain.ts)，请求、响应、错误及 service 契约见 [API 类型](./src/models/api.ts)，可通过 [统一导出入口](./src/models/index.ts) 引入。[service 实现](./src/services/timetable.ts) 和 [运行时校验](./src/services/validation.ts) 已按此契约实现。所有字段必填，除非使用 `?`；可空字段明确写为 `null`。
+The TypeScript definitions below describe the API's data shapes. See the [domain models](./src/models/domain.ts) for the corresponding definitions and the [API types](./src/models/api.ts) for requests, responses, errors, and service contracts. Both are available through the [shared export entry point](./src/models/index.ts). The [service implementation](./src/services/timetable.ts) and [runtime validation](./src/services/validation.ts) follow this contract. Fields are required unless marked with `?`. Nullable fields explicitly include `null`.
 
 ```ts
 type Term = {
   id: string;
   name: string;
   campus: string;
-  startDate: string; // YYYY-MM-DD，含当天
-  endDate: string;   // YYYY-MM-DD，含当天
-  timezone: string; // IANA 时区
+  startDate: string; // YYYY-MM-DD, inclusive
+  endDate: string;   // YYYY-MM-DD, inclusive
+  timezone: string; // IANA time zone
   dataSource: "sample" | "manual" | "official";
   dataUpdatedAt: string;
 };
 
 type Course = {
   id: string;
-  code: string;       // 如 CPSC 320，展示值而非主键
-  subject: string;    // 如 CPSC
-  number: string;     // 如 320
+  code: string;       // Display value such as CPSC 320, separate from the primary key
+  subject: string;    // For example, CPSC
+  number: string;     // For example, 320
   title: string;
   description: string | null;
   credits: number | null;
@@ -92,7 +92,7 @@ type Meeting = {
   endTime: string;
   startDate: string;
   endDate: string;
-  excludedDates: string[]; // 该循环内的停课日期，YYYY-MM-DD
+  excludedDates: string[]; // Dates in this recurrence when class does not meet, YYYY-MM-DD
   location: string | null;
 };
 
@@ -100,7 +100,7 @@ type Section = {
   id: string;
   courseId: string;
   termId: string;
-  code: string; // 保留 001 等前导零
+  code: string; // Preserve leading zeros, as in 001
   component: "LECTURE" | "LAB" | "TUTORIAL" | "SEMINAR" | "OTHER";
   instructors: string[];
   deliveryMode: "IN_PERSON" | "ONLINE" | "HYBRID" | "UNKNOWN";
@@ -114,12 +114,12 @@ type Section = {
 };
 
 
-// 单一 Schedule 里加入的课程
+// A section added to an individual schedule
 type ScheduleItem = {
   id: string;
   sectionId: string;
   color: string; // #RRGGBB
-  note: string;  // 最多 500 字符
+  note: string;  // Up to 500 characters
 };
 
 type Conflict = {
@@ -128,17 +128,17 @@ type Conflict = {
   dayOfWeek: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   overlapStartTime: string;
   overlapEndTime: string;
-  dates: string[]; // 排除停课日后，实际发生该重叠的日期，升序
+  dates: string[]; // Dates with an actual overlap after exclusions, in ascending order
 };
 
-// 每个学生可以创建多个timetable方案
+// Each student can create multiple schedule plans
 type Schedule = {
   id: string;
   name: string;
   termId: string;
-  version: number; // 创建时为 1
+  version: number; // Starts at 1
   items: ScheduleItem[];
-  conflicts: Conflict[]; // 计算字段，不接受客户端写入
+  conflicts: Conflict[]; // Computed field, read-only for clients
   warnings: Array<{
     code: "TIME_TBA" | "COMPONENT_RULES_UNVERIFIED";
     sectionIds: string[];
@@ -160,39 +160,39 @@ type WorkdayLink = {
 };
 ```
 
-Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial 分别是独立 Section，通过各自的课表项加入。第一版不假定知道学校的组件配对规则，也不保证满足先修课、学分或注册资格。
+A Section is a term-specific offering of a Course. Lectures, labs, and tutorials are separate sections, each added as its own schedule item. The first version treats the university's component pairing rules as unknown and provides no guarantees about prerequisites, credits, or registration eligibility.
 
-`SCHEDULED` 必须有至少一个 Meeting；`TBA`、`ASYNCHRONOUS` 的 `meetings` 为空。每条 Meeting 表示每周同一星期、同一钟点的循环；多日课程分别建 Meeting。日期必须在学期范围内，开始日期不晚于结束日期，`startTime < endTime`。本版不支持跨午夜和隔周循环，此类数据不能悄悄转换为每周循环。
+`SCHEDULED` requires at least one Meeting. For `TBA` and `ASYNCHRONOUS`, `meetings` is empty. Each Meeting recurs weekly on the same weekday at the same time. Use a separate Meeting for each weekday of a multi-day class. Dates must fall within the term, the start date must be on or before the end date, and `startTime < endTime`. This version does not support meetings that span midnight or recur every other week. Such data must never be silently converted to weekly recurrence.
 
-## 5. 接口清单
+## 5. Endpoints
 
-所有路径均相对于 `/api/v1`。目录读取无需会话；HTTP 课表接口必须遵守前述所有者隔离。所有接口均可能返回通用 400/422；以下列出主要业务错误。
+All paths are relative to `/api/v1`. Catalog reads require no session. HTTP schedule endpoints must enforce the ownership isolation described above. All endpoints may return the common 400 and 422 errors. The sections below cover the main domain errors.
 
-| 方法 | 路径 | 用途 | 成功状态 |
+| Method | Path | Purpose | Success status |
 | --- | --- | --- | --- |
-| GET | `/terms` | 查询可用学期 | 200 |
-| GET | `/courses` | 在学期内搜索课程 | 200 |
-| GET | `/courses/{courseId}` | 课程详情 | 200 |
-| GET | `/courses/{courseId}/sections` | 查询开课 Section | 200 |
-| GET | `/requirements/{code}` | 查询先修要求和学分互斥 | 200 |
-| GET | `/sections/{sectionId}` | Section 详情 | 200 |
-| GET | `/sections/{sectionId}/workday-link` | 获取可打开的 Workday 链接 | 200 |
-| GET | `/schedules` | 查询当前所有者的课表 | 200 |
-| POST | `/schedules` | 创建课表 | 201 |
-| GET | `/schedules/{scheduleId}` | 获取课表 | 200 |
-| PATCH | `/schedules/{scheduleId}` | 重命名课表 | 200 |
-| DELETE | `/schedules/{scheduleId}` | 删除课表 | 204 |
-| POST | `/schedules/{scheduleId}/items` | 添加 Section | 200 |
-| PATCH | `/schedules/{scheduleId}/items/{itemId}` | 更换 Section、编辑颜色或备注 | 200 |
-| DELETE | `/schedules/{scheduleId}/items/{itemId}` | 移除 Section | 200 |
+| GET | `/terms` | List available terms | 200 |
+| GET | `/courses` | Search courses in a term | 200 |
+| GET | `/courses/{courseId}` | Get course details | 200 |
+| GET | `/courses/{courseId}/sections` | List offered sections | 200 |
+| GET | `/requirements/{code}` | Get prerequisites and credit exclusions | 200 |
+| GET | `/sections/{sectionId}` | Get section details | 200 |
+| GET | `/sections/{sectionId}/workday-link` | Get a link to open in Workday | 200 |
+| GET | `/schedules` | List schedules owned by the current caller | 200 |
+| POST | `/schedules` | Create a schedule | 201 |
+| GET | `/schedules/{scheduleId}` | Get a schedule | 200 |
+| PATCH | `/schedules/{scheduleId}` | Rename a schedule | 200 |
+| DELETE | `/schedules/{scheduleId}` | Delete a schedule | 204 |
+| POST | `/schedules/{scheduleId}/items` | Add a section | 200 |
+| PATCH | `/schedules/{scheduleId}/items/{itemId}` | Replace a section or edit its color or note | 200 |
+| DELETE | `/schedules/{scheduleId}/items/{itemId}` | Remove a section | 200 |
 
-### 5.1 学期与课程查询
+### 5.1 Term and course queries
 
-**GET `/terms`**：支持可选 `campus` 精确筛选和分页，按 `startDate`、ID 排序。返回 Term 列表。
+**GET `/terms`** supports pagination and an optional exact match on `campus`. It returns a list of Term objects sorted by `startDate`, then ID.
 
-**GET `/courses`**：必填 `termId`；可选 `q`、`subject` 和分页。`q` 去除首尾空白后，大小写不敏感地子串匹配课程代码或标题，长度最多 100；`subject` 大小写不敏感地精确匹配。各条件取交集；仅返回该学期具有 Section 的课程，按 `code`、ID 排序。不存在的学期返回 404。
+**GET `/courses`** requires `termId` and supports optional `q`, `subject`, and pagination parameters. After trimming leading and trailing whitespace, `q` can be up to 100 characters and matches any substring of the course code or title, case-insensitively. `subject` matches the full subject case-insensitively. All supplied filters must match. The response includes only courses with sections in the given term and is sorted by `code`, then ID. An unknown term returns 404.
 
-示例：`GET /api/v1/courses?termId=term_demo&q=CPSC%20320&page=1&pageSize=20`
+For example, call `GET /api/v1/courses?termId=term_demo&q=CPSC%20320&page=1&pageSize=20`.
 
 ```json
 {
@@ -201,7 +201,7 @@ Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial �
     "code": "CPSC 320",
     "subject": "CPSC",
     "number": "320",
-    "title": "示例课程（测试数据）",
+    "title": "Sample course (test data)",
     "description": null,
     "credits": 3
   }],
@@ -209,17 +209,17 @@ Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial �
 }
 ```
 
-**GET `/courses/{courseId}`**：返回 `{ data: Course }`；不存在返回 404。
+**GET `/courses/{courseId}`** returns `{ data: Course }` or 404 if the course does not exist.
 
-**GET `/courses/{courseId}/sections`**：必填 `termId`；可选 `component`（使用模型中的枚举）和分页；按 `component`、`code`、ID 排序，返回 Section 列表。课程或学期不存在返回 404；课程存在但该学期不开课返回空列表。
+**GET `/courses/{courseId}/sections`** requires `termId` and supports optional `component` (using the model's enum) and pagination. It returns a list of Section objects sorted by `component`, `code`, then ID. An unknown course or term returns 404. An existing course with no offerings in the given term returns an empty list.
 
-**GET `/requirements/{code}`**：接受含校区后缀的课程代码，例如 `GET /api/v1/requirements/CPSC_V%20320`。无需会话，查询参数返回 400，其他方法返回 405（`Allow: GET`）。数据由 `npm run sync:requirements` 从 UBC Academic Calendar 写入 PostgreSQL。课程要求查无记录或未配置 PostgreSQL 时返回 404（`COURSE_NOT_FOUND`）。
+**GET `/requirements/{code}`** accepts a course code with its campus suffix, as in `GET /api/v1/requirements/CPSC_V%20320`. It requires no session. Query parameters return 400, and other methods return 405 (`Allow: GET`). `npm run sync:requirements` loads data from the UBC Academic Calendar into PostgreSQL. The endpoint returns 404 (`COURSE_NOT_FOUND`) if no requirements record exists for the course or PostgreSQL is not configured.
 
-成功时返回 `{ data: { requirement, related } }`，类型见 [CourseRequirementDetail](./src/models/requirements.ts)。`requirement` 包含课程简介、先修原文（`prereqText`）、递归表达式（`prereqExpr`，节点类型为 `course`、`and` 或 `or`）、先修代码（`prerequisites`）、学分互斥原文及代码（`exclusionText`、`exclusions`），以及 UTC 同步时间（`updatedAt`）。`related` 以课程代码为键，只包含已同步的直接先修或学分互斥课程。
+A successful response returns `{ data: { requirement, related } }`. See [CourseRequirementDetail](./src/models/requirements.ts) for the type. `requirement` includes the course description, original prerequisite text (`prereqText`), a recursive prerequisite expression (`prereqExpr`, with `course`, `and`, or `or` nodes), prerequisite course codes (`prerequisites`), original credit exclusion text and codes (`exclusionText` and `exclusions`), and the UTC synchronization timestamp (`updatedAt`). `related` is keyed by course code and includes only synced records for direct prerequisites or credit exclusions.
 
-**GET `/sections/{sectionId}`**：返回 `{ data: Section }`；不存在返回 404。Section 的教师、时间、地点和链接均来自目录，客户端不能通过课表编辑请求改写。
+**GET `/sections/{sectionId}`** returns `{ data: Section }` or 404 if the section does not exist. The section's instructors, times, locations, and links come from the catalog and are read-only in schedule edit requests.
 
-### 5.2 创建、查询和重命名课表
+### 5.2 Creating, retrieving, and renaming schedules
 
 **POST `/schedules`**
 
@@ -227,7 +227,7 @@ Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial �
 { "name": "Plan A", "termId": "term_demo" }
 ```
 
-`name` 去除首尾空白后为 1–80 字符；`termId` 必须存在。返回 201 和完整 Schedule，HTTP 实现同时返回 `Location: /api/v1/schedules/{id}`。
+`name` must be 1–80 characters after trimming leading and trailing whitespace, and `termId` must identify an existing term. The endpoint returns 201 and the complete Schedule. The HTTP implementation also sends `Location: /api/v1/schedules/{id}`.
 
 ```json
 {
@@ -245,15 +245,15 @@ Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial �
 }
 ```
 
-**GET `/schedules`**：可选 `termId` 和分页，按 `createdAt`、ID 排序，返回当前所有者的 Schedule 列表。空课表列表返回 200。提供不存在的学期返回 404。
+**GET `/schedules`** supports optional `termId` and pagination. It returns the current owner's Schedule objects sorted by `createdAt`, then ID. An empty schedule list returns 200. An unknown term returns 404.
 
-**GET `/schedules/{scheduleId}`**：返回完整 Schedule；不存在或不属于当前所有者返回 404。
+**GET `/schedules/{scheduleId}`** returns the complete Schedule. It returns 404 if the schedule is missing or belongs to another owner.
 
-**PATCH `/schedules/{scheduleId}`**：请求 `{ "name": "Plan B", "expectedVersion": 1 }`，返回更新后的完整 Schedule。只支持修改名称；更换学期应创建新课表，避免混入不同学期的 Section。
+**PATCH `/schedules/{scheduleId}`** accepts `{ "name": "Plan B", "expectedVersion": 1 }` and returns the complete updated Schedule. Only the name can change. Create a new schedule for a different term to keep sections from different terms separate.
 
-**DELETE `/schedules/{scheduleId}?expectedVersion=2`**：成功返回 204，无响应体；同时删除其所有课表项。不删除课程目录中的课程及 Section。
+**DELETE `/schedules/{scheduleId}?expectedVersion=2`** returns 204 with no response body on success. It deletes the schedule and all its items. Catalog courses and sections are unaffected.
 
-### 5.3 添加课程 Section
+### 5.3 Adding a course section
 
 **POST `/schedules/{scheduleId}/items`**
 
@@ -261,22 +261,20 @@ Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial �
 {
   "sectionId": "sec_demo_101",
   "color": "#2563EB",
-  "note": "首选 Lecture",
+  "note": "Preferred lecture",
   "expectedVersion": 1
 }
 ```
 
-`sectionId`、`expectedVersion` 必填；`color` 默认 `#2563EB`，`note` 默认空字符串。返回更新后的完整 Schedule（200）；其中新生成的 ScheduleItem 含独立 ID。
+`sectionId` and `expectedVersion` are required. `color` defaults to `#2563EB` and `note` defaults to an empty string. The endpoint returns the complete updated Schedule (200), including the new ScheduleItem with its own ID.
 
-规则：
+- The section must exist and satisfy `section.termId === schedule.termId`.
+- Adding the same `sectionId` to a schedule twice returns 409. PostgreSQL returns `DUPLICATE_SECTION`. In-memory and browser storage return `SECTION_ALREADY_ADDED`.
+- A schedule can contain different sections of the same course so users can compare options. Conflicts are flagged, and the combination's validity for registration is unverified.
+- Sections with overlapping times can still be added. The response reflects recalculated `conflicts` and `warnings`.
+- A `TBA` section produces a `TIME_TBA` warning. Any schedule with at least one item returns a `COMPONENT_RULES_UNVERIFIED` warning to show that the component combination has not been verified.
 
-- Section 必须存在，并且 `section.termId === schedule.termId`。
-- 同一课表内不能重复添加同一 `sectionId`，重复返回 409。PostgreSQL 返回 `DUPLICATE_SECTION`，内存及浏览器存储返回 `SECTION_ALREADY_ADDED`。
-- 允许同一课程的不同 Section 共存，方便比较方案；冲突会标出，不代表正式选课组合有效。
-- 时间重叠作为提示保存，不阻止添加；响应重新计算 `conflicts` 和 `warnings`。
-- Section 为 `TBA` 时返回 `TIME_TBA` 提示；有任意课表项时返回 `COMPONENT_RULES_UNVERIFIED` 提示，明确组件组合尚未核验。
-
-### 5.4 编辑与删除课表项
+### 5.4 Editing and deleting schedule items
 
 **PATCH `/schedules/{scheduleId}/items/{itemId}`**
 
@@ -284,39 +282,39 @@ Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial �
 {
   "sectionId": "sec_demo_102",
   "color": "#16A34A",
-  "note": "改为下午的 Section",
+  "note": "Switch to the afternoon section",
   "expectedVersion": 2
 }
 ```
 
-`expectedVersion` 必填，其他字段可选，但至少提供一个业务字段。缺省字段保持原值；不接受 `null`；用 `note: ""` 清空备注。更换 Section 时应用与添加相同的存在性、学期及重复检查。成功返回更新后的完整 Schedule，失败保留原项。
+`expectedVersion` is required. The other fields are optional, but at least one editable field must be supplied. Omitted fields retain their values. `null` is invalid. To clear a note, pass `note: ""`. A section replacement applies the same existence, term, and duplicate checks as an addition. Success returns the complete updated Schedule. Failure preserves the original item.
 
-“编辑课程时间”在本版指更换具有不同时间的 Section；目录中的官方上课时间不能靠拖动卡片修改。如果未来需要自定义个人事件，应另建事件模型，避免与真实 Section 混淆。
+In this version, editing a class time means switching to a section with a different time. Official class times in the catalog cannot be changed by dragging a card. If support for personal events is added later, use a dedicated event model to keep them distinct from actual sections.
 
-**DELETE `/schedules/{scheduleId}/items/{itemId}?expectedVersion=3`**：成功返回更新后的完整 Schedule（200），冲突与提示重新计算。课表项不存在或不属于指定课表返回 404。
+**DELETE `/schedules/{scheduleId}/items/{itemId}?expectedVersion=3`** returns the complete updated Schedule (200) with recalculated conflicts and warnings. An item that is missing or belongs to a different schedule returns 404.
 
-### 5.5 并发修改
+### 5.5 Concurrent changes
 
-所有修改及删除现有课表的操作必须携带正整数 `expectedVersion`，与存储中的 `version` 做原子比较；不一致返回 409 `VERSION_CONFLICT`，`details.currentVersion` 给出当前版本。客户端重新读取后由用户重试，禁止静默覆盖。
+All operations that modify or delete an existing schedule require a positive integer `expectedVersion`. The service compares it atomically with the stored `version`. A mismatch returns 409 `VERSION_CONFLICT`, with the current version in `details.currentVersion`. The client must reload the schedule and let the user retry. Silent overwrites are prohibited.
 
-本地实现的 version 适用于单页面顺序操作；localStorage 没有跨标签页的原子比较写入能力。第一版限定单标签页编辑，监听 `storage` 事件后使旧视图失效。后续若要求多标签页可靠写入，应使用 IndexedDB 事务或服务端事务。
+The local implementation's version check is suitable for sequential operations on a single page. localStorage cannot atomically compare and write across tabs. The first version limits editing to a single tab and invalidates stale views on `storage` events. If reliable multi-tab writes are required later, use IndexedDB or server-side transactions.
 
-## 6. 冲突检测规则
+## 6. Conflict detection rules
 
-对课表中不同项的 Meeting 两两比较：
+Compare every pair of meetings from different schedule items. A conflict requires all of the following.
 
-1. 星期相同。
-2. 日期范围存在交集，并在交集中实际存在该星期的日期。
-3. 从实际日期中排除任一 Meeting 的 `excludedDates`；没有剩余日期则无冲突。
-4. 钟点区间按半开区间 `[startTime, endTime)` 比较：`max(startA, startB) < min(endA, endB)` 才冲突。因此 10:00–11:00 与 11:00–12:00 不冲突。
+1. The meetings are on the same weekday.
+2. Their date ranges intersect, and that weekday actually occurs within the intersection.
+3. At least one matching date remains after excluding the `excludedDates` of both meetings.
+4. Their times overlap. Compare the half-open intervals `[startTime, endTime)`, so a conflict requires `max(startA, startB) < min(endA, endB)`. For example, 10:00–11:00 and 11:00–12:00 do not conflict.
 
-每对相冲突的 Meeting 返回一条 Conflict，列出实际重叠日期；去除对称重复。`TBA` 不参与时间检测，必须提示时间未知；异步课不产生上课时间冲突。`conflicts: []` 只代表已知时间没有重叠，不能说明注册资格或组件组合有效。
+Return one Conflict per conflicting meeting pair and list the actual overlap dates. Count each pair only once. Exclude `TBA` sections from time checks and show a warning that their times are unknown. Asynchronous sections do not produce class-time conflicts. `conflicts: []` indicates only that known times do not overlap. Registration eligibility and component combinations are still unverified.
 
-## 7. Workday 跳转
+## 7. Workday links
 
-**GET `/sections/{sectionId}/workday-link`**：返回 `{ data: WorkdayLink }`，Section 不存在返回 404。该接口只读取课程目录，**不调用 Workday API，不提交选课，也不以 302 自动重定向**。
+**GET `/sections/{sectionId}/workday-link`** returns `{ data: WorkdayLink }` or 404 if the section does not exist. **The endpoint only reads the course catalog. It does not call the Workday API, submit registration, or issue a 302 redirect.**
 
-无已验证直达链接时的完整响应：
+The full response when no verified direct link is available is shown below.
 
 ```json
 {
@@ -327,64 +325,64 @@ Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial �
     "reason": "NO_VERIFIED_SECTION_LINK",
     "courseCode": "CPSC 320",
     "sectionCode": "101",
-    "termName": "示例学期",
-    "message": "打开 Workday 后，请按学期、课程代码和 Section 手动搜索并选课。"
+    "termName": "Sample term",
+    "message": "Open Workday, then search by term, course code, and section to register manually."
   }
 }
 ```
 
-解析规则：
+Apply the following rules when resolving links.
 
-- 仅当目录中的 `workdayLinkStatus === "VERIFIED"`、`workdayVerifiedAt` 非空且 URL 通过校验时，返回原始已验证链接，`mode: "SECTION"`、`reason: "VERIFIED_SECTION_LINK"`。
-- 其余情况统一返回上例首页和搜索提示，包括缺失、未验证或校验失败的 URL。没有直达链接是正常降级，返回 200。
-- URL 必须使用 HTTPS；使用 URL 解析器检查精确 hostname。初始允许主机仅 `myworkday.ubc.ca`；拒绝用户名/密码、非默认端口及形似 `myworkday.ubc.ca.evil.example` 的主机。实际直达链接若使用其他 Workday 主机，须先确认其归属并显式配置，不能开放整个任意域名。
-- 链接由受信目录维护者人工核验；不得根据课程代码拼接，不接收客户端任意目标 URL，不保留带会话凭证或临时令牌的链接。核验包含重新登录后能否定位同一学期、同一 Section。
-- 已记录的核验不保证链接永远有效；客户端同时提供“打开 Workday 首页”和可复制的课程信息。已失效链接应在目录中撤销 VERIFIED 状态。
-- 第一版没有链接写入或核验管理接口；测试数据的 `workdayUrl` 使用 `null`，不能把虚构直达链接标为 VERIFIED。
+- Return the original verified link only when the catalog has `workdayLinkStatus === "VERIFIED"`, `workdayVerifiedAt` is nonempty, and the URL passes validation. Return `mode: "SECTION"` and `reason: "VERIFIED_SECTION_LINK"`.
+- In all other cases, including missing or unverified URLs and URLs that fail validation, return the Workday home page and search instructions from the example. Falling back to the home page is expected and returns 200.
+- Require HTTPS and use a URL parser to check the exact hostname. Initially, only `myworkday.ubc.ca` is allowed. Reject usernames and passwords, non-default ports, and lookalike hostnames such as `myworkday.ubc.ca.evil.example`. If a real direct link uses another Workday host, confirm who operates it and explicitly allow that host before use. The allowlist must stay limited to approved hosts.
+- Trusted catalog maintainers verify links manually. Never construct links from course codes, accept arbitrary destination URLs from clients, or retain links containing session credentials or temporary tokens. Verification includes confirming that the link still opens the same term and section after signing in again.
+- A verified link may stop working. The client also provides an option to open the Workday home page and course details the user can copy. Revoke the VERIFIED status in the catalog when a link stops working.
+- The first version has no endpoints for writing links or managing verification. Test data uses `null` for `workdayUrl`. Fictional direct links must never be marked VERIFIED.
 
-前端交互约定：点击课程显示详情并提供“Open in Workday”链接。提前解析目标 URL，再使用 `<a target="_blank" rel="noopener noreferrer">` 打开，避免异步请求完成后调用 `window.open` 被拦截。若希望卡片本身直接跳转，应为编辑操作提供独立入口。
+When a user clicks a course, show its details and provide an “Open in Workday” link. Resolve the destination in advance and open it with `<a target="_blank" rel="noopener noreferrer">` so the browser does not block a `window.open` call made after an asynchronous request. If the card itself opens Workday, provide a separate editing control.
 
-Workday 的登录与注册由用户在其页面完成；本项目不读取 CWL 密码、Workday Cookie 或选课结果。跳转后不得自动显示“选课成功”。
+Users sign in and register on Workday. The planner does not read CWL passwords, Workday cookies, or registration results. Opening Workday must never automatically display a registration success message.
 
-### 7.1 本站账号状态补充接口
+### 7.1 Planner account status
 
-`GET /api/v1/auth/status` 返回 `{ data: AuthStatus }`，无需匿名会话，不接受查询参数，响应不可缓存。类型见 [身份模型](./src/models/auth.ts)。当前值为 `authenticated: false`、`user: null`、`cwlLoginAvailable: false`、`workdayLoginUrl: "https://myworkday.ubc.ca"`。
+`GET /api/v1/auth/status` returns `{ data: AuthStatus }`. It requires no anonymous session, accepts no query parameters, and the response must not be cached. See the [identity model](./src/models/auth.ts) for the type. The current values are `authenticated: false`, `user: null`, `cwlLoginAvailable: false`, and `workdayLoginUrl: "https://myworkday.ubc.ca"`.
 
-此接口只报告本站已验证的身份；Workday 外链打开成功不构成身份验证。当前未接入 UBC SSO，不能回传 CWL 用户名，尚无正式登录回调。详情及官方接入说明见 [README](./README.md#workday-登录与-cwl-身份)。
+This endpoint reports only identities verified by the planner. Opening the Workday link does not verify a user's identity. The planner has no UBC SSO integration or official sign-in callback yet and cannot return a CWL username. See the [README](./README.md#workday-sign-in-and-cwl-identity) for details and official integration guidance.
 
-## 8. 错误码
+## 8. Error codes
 
-| HTTP 状态 | code | 含义 |
+| HTTP status | code | Meaning |
 | --- | --- | --- |
-| 400 | `BAD_REQUEST` | JSON 语法错误或无效查询参数 |
-| 401 | `SESSION_REQUIRED` | HTTP 课表接口缺少有效会话 |
-| 403 | `ORIGIN_NOT_ALLOWED` | HTTP 写请求来源校验失败 |
-| 404 | `TERM_NOT_FOUND` | 学期不存在 |
-| 404 | `COURSE_NOT_FOUND` | 课程不存在 |
-| 404 | `SECTION_NOT_FOUND` | Section 不存在 |
-| 404 | `SCHEDULE_NOT_FOUND` | 课表不存在或无权访问 |
-| 404 | `SCHEDULE_ITEM_NOT_FOUND` / `ITEM_NOT_FOUND` | 指定课表内不存在该课表项。后者用于内存及浏览器存储 |
-| 409 | `DUPLICATE_SECTION` / `SECTION_ALREADY_ADDED` | 同一 Section 已在课表中。后者用于内存及浏览器存储 |
-| 409 | `VERSION_CONFLICT` | 修改基于旧版本 |
-| 422 | `VALIDATION_ERROR` | 必填字段、枚举、颜色、长度或时间等不合法 |
-| 422 | `TERM_MISMATCH` | Section 与课表学期不同 |
-| 503 | `CATALOG_UNAVAILABLE` | 目录加载失败；不能伪装成空列表 |
-| 500 | `INTERNAL_ERROR` | 未预期错误，不向客户端返回内部堆栈 |
-| 500（PostgreSQL）或本地错误 | `STORAGE_UNAVAILABLE` | 存储无法访问或写入失败 |
-| 500（PostgreSQL）或本地错误 | `STORAGE_CORRUPTED` | 已保存数据无效或引用了当前目录中缺失或不匹配的记录 |
+| 400 | `BAD_REQUEST` | Invalid JSON syntax or query parameters |
+| 401 | `SESSION_REQUIRED` | The HTTP schedule endpoint requires a valid session |
+| 403 | `ORIGIN_NOT_ALLOWED` | Origin validation failed for an HTTP write request |
+| 404 | `TERM_NOT_FOUND` | The term does not exist |
+| 404 | `COURSE_NOT_FOUND` | The course does not exist |
+| 404 | `SECTION_NOT_FOUND` | The section does not exist |
+| 404 | `SCHEDULE_NOT_FOUND` | The schedule does not exist or the caller cannot access it |
+| 404 | `SCHEDULE_ITEM_NOT_FOUND` / `ITEM_NOT_FOUND` | The item does not exist in the specified schedule. In-memory and browser storage use `ITEM_NOT_FOUND` |
+| 409 | `DUPLICATE_SECTION` / `SECTION_ALREADY_ADDED` | The section is already in the schedule. In-memory and browser storage use `SECTION_ALREADY_ADDED` |
+| 409 | `VERSION_CONFLICT` | The change is based on a stale version |
+| 422 | `VALIDATION_ERROR` | A required field is missing or a field value is invalid, such as an enum, color, length, or time |
+| 422 | `TERM_MISMATCH` | The section and schedule belong to different terms |
+| 503 | `CATALOG_UNAVAILABLE` | The catalog could not be loaded. Do not represent this as an empty list |
+| 500 | `INTERNAL_ERROR` | An unexpected error occurred. Do not expose the internal stack trace to the client |
+| 500 (PostgreSQL) or local error | `STORAGE_UNAVAILABLE` | Storage is inaccessible or a write failed |
+| 500 (PostgreSQL) or local error | `STORAGE_CORRUPTED` | Saved data is invalid or references records that are missing from or inconsistent with the current catalog |
 
-## 9. 验收场景
+## 9. Acceptance scenarios
 
-- 按学期搜索课程，选中 Lecture/Lab/Tutorial，添加后能显示对应的全部每周上课时段。
-- 重复添加相同 Section 返回冲突错误；跨学期添加被拒绝，原课表保持不变。
-- 更换 Section、编辑备注或颜色、删除课程后保存；刷新仍可恢复多个课表方案。
-- 重叠课程可保存并显示冲突；首尾相接、不同日期范围和仅在停课日相交不误报。
-- TBA 显示未知时间提示；未知组件配对规则不会被描述为已验证。
-- 无直达链接时打开 Workday 首页，并显示学期、课程代码及 Section；已验证且通过 URL 校验时打开原始链接。
-- 无效外部 URL 不被打开；页面不要求 CWL 密码，也不声称已完成注册。
-- 存储失败时显示失败；旧版本更新返回版本冲突；HTTP 实现中无法访问另一会话的课表。
+- Searching by term and adding a lecture, lab, or tutorial displays all its weekly meeting times.
+- Adding the same section twice returns a conflict error. Adding a section from another term is rejected and the original schedule stays intact.
+- Replacing a section, editing a note or color, and removing a section can all be saved. Multiple schedule plans can be restored after a reload.
+- Overlapping classes can be saved and flagged. Back-to-back classes, disjoint date ranges, and overlaps that occur only on excluded dates do not produce false positives.
+- A TBA section shows an unknown-time warning. Unchecked component pairing rules appear as unverified.
+- If there is no direct link, the planner opens the Workday home page and displays the term, course code, and section. If a verified link passes URL validation, the planner opens the original link.
+- Invalid external URLs are blocked. The planner never requests a CWL password or claims that registration is complete.
+- A storage failure is reported, a stale update returns a version conflict, and the HTTP implementation prevents access to schedules owned by another session.
 
-## 10. 实现前仍需确认
+## 10. Open questions before implementation
 
-1. 真实课程目录的稳定数据来源、更新周期和可用字段。分享会话提到的 [UBC Course Search](https://courses.students.ubc.ca/course-search) 仅为研究起点，尚未在本项目验证为可调用 API。
-2. 至少一个真实 Section 直达 URL 能否在重新登录后保持有效；确认前全部使用首页降级。
+1. Identify a stable source for real course catalog data, its update frequency, and the fields it provides. The shared conversation mentioned [UBC Course Search](https://courses.students.ubc.ca/course-search) as a starting point for research. The project has yet to verify it as a callable API.
+2. Confirm whether at least one real direct section URL still works after signing in again. Until then, fall back to the Workday home page for all sections.
