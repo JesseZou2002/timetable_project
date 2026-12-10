@@ -50,6 +50,8 @@ test("HTTP sessions: HttpOnly cookie, ownership isolation, expiry, Origin checks
   const created = await call("/sessions", "POST");
   const setCookie = created.headers.get("set-cookie");
   assert.match(setCookie, /HttpOnly; SameSite=Lax/);
+  assert.match(setCookie, /; Max-Age=2592000$/);
+  assert.equal((await created.json()).data.expiresAt, new Date(timestamp + 30 * 24 * 60 * 60 * 1000).toISOString());
   const owner = setCookie.split(";")[0]; const stranger = await session();
   assert.equal((await call("/schedules")).status, 401);
   assert.equal((await call("/schedules", "GET", undefined, "timetable_session=forged")).status, 401);
@@ -60,7 +62,7 @@ test("HTTP sessions: HttpOnly cookie, ownership isolation, expiry, Origin checks
   assert.equal((await (await call("/schedules", "GET", undefined, stranger)).json()).meta.total, 0);
   assert.equal((await call("/sessions", "POST", undefined, undefined, { Origin: "https://evil.example" })).status, 403);
   assert.equal((await call(`/schedules/${s.id}`, "PATCH", { name: "x", expectedVersion: 1 }, owner, { Origin: "null" })).status, 403);
-  timestamp += 24 * 60 * 60 * 1000;
+  timestamp += 30 * 24 * 60 * 60 * 1000;
   assert.equal((await call("/schedules", "GET", undefined, owner)).status, 401);
   const httpsApp = createHttpApp({ catalog: sampleCatalog, origin: "https://planner.example" });
   const secure = await httpsApp(new Request("https://planner.example/api/v1/sessions", { method: "POST", headers: { Origin: "https://planner.example" } }));

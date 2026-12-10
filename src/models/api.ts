@@ -101,14 +101,17 @@ export type HttpErrorCode =
   | "SCHEDULE_NOT_FOUND"
   | "ITEM_NOT_FOUND"
   | "SECTION_ALREADY_ADDED"
+  | "SCHEDULE_ITEM_NOT_FOUND"
+  | "DUPLICATE_SECTION"
   | "VERSION_CONFLICT"
   | "VALIDATION_ERROR"
   | "TERM_MISMATCH"
   | "CATALOG_UNAVAILABLE"
+  | StorageErrorCode
   | "INTERNAL_ERROR";
 
 export type StorageErrorCode = "STORAGE_UNAVAILABLE" | "STORAGE_CORRUPTED";
-export type ErrorCode = HttpErrorCode | StorageErrorCode;
+export type ErrorCode = HttpErrorCode;
 
 export type JsonValue =
   | string

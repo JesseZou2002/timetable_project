@@ -33,7 +33,7 @@
 - 本地数据仅属于当前浏览器和站点；刷新后保留，清理浏览器数据后丢失，不支持跨设备同步。
 - 写入前校验结构；存储损坏时报 `STORAGE_CORRUPTED`，保留原值供恢复；存储不可用或空间不足时报 `STORAGE_UNAVAILABLE`，不得提示保存成功。
 - **若启用 HTTP 课表持久化，必须先实现用户或匿名会话隔离。** 建议以服务端生成的随机匿名会话配合 HttpOnly、SameSite=Lax Cookie 标识所有者，生产环境启用 Secure；写请求校验 Origin。禁止接受请求中的 `ownerId`，禁止仅凭课表 ID 访问他人的数据。无会话返回 401，非本人的资源统一返回 404。
-- HTTP 实现使用匿名会话隔离课表：先同源调用 `POST /api/v1/sessions`，新会话返回 201，已有会话返回 200；响应 `{ data: { expiresAt: string } }`，令牌仅通过 HttpOnly Cookie 下发，固定有效 24 小时。HTTPS 来源设置 Secure。会话和 HTTP 课表目前保存在服务器内存，过期或重启后丢失；浏览器 localStorage 方案独立保留本地课表。完整约定见 [README](./README.md)。
+- HTTP 实现使用匿名会话隔离课表。先同源调用 `POST /api/v1/sessions`，新会话返回 201，已有会话返回 200，响应为 `{ data: { expiresAt: string } }`。令牌通过 HttpOnly Cookie 下发，默认自创建起有效 30 天，HTTPS 来源设置 Secure。设置 `DATABASE_URL` 时，PostgreSQL 中的会话和课表可在服务重启后继续访问。未设置时，服务器在内存中保存会话和课表。完整约定见 [README](./README.md#匿名会话约定)。
 
 ## 3. 通用约定
 
@@ -265,7 +265,7 @@ Section 属于某个学期；Course 是课程本身。Lecture、Lab、Tutorial �
 规则：
 
 - Section 必须存在，并且 `section.termId === schedule.termId`。
-- 同一课表内不能重复添加同一 `sectionId`，重复返回 409 `SECTION_ALREADY_ADDED`。
+- 同一课表内不能重复添加同一 `sectionId`，重复返回 409。PostgreSQL 返回 `DUPLICATE_SECTION`，内存及浏览器存储返回 `SECTION_ALREADY_ADDED`。
 - 允许同一课程的不同 Section 共存，方便比较方案；冲突会标出，不代表正式选课组合有效。
 - 时间重叠作为提示保存，不阻止添加；响应重新计算 `conflicts` 和 `warnings`。
 - Section 为 `TBA` 时返回 `TIME_TBA` 提示；有任意课表项时返回 `COMPONENT_RULES_UNVERIFIED` 提示，明确组件组合尚未核验。
@@ -357,15 +357,15 @@ Workday 的登录与注册由用户在其页面完成；本项目不读取 CWL �
 | 404 | `COURSE_NOT_FOUND` | 课程不存在 |
 | 404 | `SECTION_NOT_FOUND` | Section 不存在 |
 | 404 | `SCHEDULE_NOT_FOUND` | 课表不存在或无权访问 |
-| 404 | `ITEM_NOT_FOUND` | 指定课表内不存在该课表项 |
-| 409 | `SECTION_ALREADY_ADDED` | 同一 Section 已在课表中 |
+| 404 | `SCHEDULE_ITEM_NOT_FOUND` / `ITEM_NOT_FOUND` | 指定课表内不存在该课表项。后者用于内存及浏览器存储 |
+| 409 | `DUPLICATE_SECTION` / `SECTION_ALREADY_ADDED` | 同一 Section 已在课表中。后者用于内存及浏览器存储 |
 | 409 | `VERSION_CONFLICT` | 修改基于旧版本 |
 | 422 | `VALIDATION_ERROR` | 必填字段、枚举、颜色、长度或时间等不合法 |
 | 422 | `TERM_MISMATCH` | Section 与课表学期不同 |
 | 503 | `CATALOG_UNAVAILABLE` | 目录加载失败；不能伪装成空列表 |
 | 500 | `INTERNAL_ERROR` | 未预期错误，不向客户端返回内部堆栈 |
-| 本地错误 | `STORAGE_UNAVAILABLE` | localStorage 不可用或写入失败 |
-| 本地错误 | `STORAGE_CORRUPTED` | 已保存数据无法解析或版本不兼容 |
+| 500（PostgreSQL）或本地错误 | `STORAGE_UNAVAILABLE` | 存储无法访问或写入失败 |
+| 500（PostgreSQL）或本地错误 | `STORAGE_CORRUPTED` | 已保存数据无效或引用了当前目录中缺失或不匹配的记录 |
 
 ## 9. 验收场景
 
@@ -382,4 +382,3 @@ Workday 的登录与注册由用户在其页面完成；本项目不读取 CWL �
 
 1. 真实课程目录的稳定数据来源、更新周期和可用字段。分享会话提到的 [UBC Course Search](https://courses.students.ubc.ca/course-search) 仅为研究起点，尚未在本项目验证为可调用 API。
 2. 至少一个真实 Section 直达 URL 能否在重新登录后保持有效；确认前全部使用首页降级。
-3. 是否需要浏览器之外的长期持久化。当前 HTTP 版本已实现匿名会话隔离，但仍使用内存存储；若需要长期保存，再实现数据库和对应的持久会话策略。

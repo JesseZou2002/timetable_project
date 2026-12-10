@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createHttpApp } from "./http/app.js";
 import { sampleCatalog } from "./data/sample-catalog.js";
 import { serveFrontend } from "./http/static.js";
-import { createDbPool, ensureSchema, loadCatalogFromDb } from "./db/index.js";
+import { createDbPool, createPostgresSessionStore, ensureSchema, loadCatalogFromDb } from "./db/index.js";
 
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be an integer between 1 and 65535");
@@ -22,7 +22,9 @@ if (pool) {
     console.log("The PostgreSQL catalog is empty. Run npm run import:workday, then restart the app.");
   }
 }
-const app = createHttpApp({ catalog, origin });
+const app = pool
+  ? createHttpApp({ catalog, origin, sessionStore: createPostgresSessionStore(pool, catalog) })
+  : createHttpApp({ catalog, origin });
 
 const server = createServer(async (incoming, outgoing) => {
   try {
@@ -63,11 +65,11 @@ const server = createServer(async (incoming, outgoing) => {
   }
 });
 
-// Local development only. Configure a production deployment and durable storage separately.
+// The development server listens on loopback only.
 server.listen(port, "127.0.0.1", () => {
   console.log(`Timetable calendar: http://127.0.0.1:${port}/`);
   console.log(`Timetable API listening at http://127.0.0.1:${port}/api/v1`);
-  if (pool) console.log("Using PostgreSQL course catalog from DATABASE_URL.");
+  if (pool) console.log("Using PostgreSQL course catalog and durable session storage from DATABASE_URL.");
   else console.log("Using fictional sample courses and temporary, session-isolated memory storage.");
 });
 

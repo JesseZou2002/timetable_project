@@ -22,8 +22,8 @@ export function errorStatus(code: ErrorCode): number {
     case "SESSION_REQUIRED": return 401;
     case "ORIGIN_NOT_ALLOWED": return 403;
     case "TERM_NOT_FOUND": case "COURSE_NOT_FOUND": case "SECTION_NOT_FOUND":
-    case "SCHEDULE_NOT_FOUND": case "ITEM_NOT_FOUND": return 404;
-    case "SECTION_ALREADY_ADDED": case "VERSION_CONFLICT": return 409;
+    case "SCHEDULE_NOT_FOUND": case "ITEM_NOT_FOUND": case "SCHEDULE_ITEM_NOT_FOUND": return 404;
+    case "SECTION_ALREADY_ADDED": case "DUPLICATE_SECTION": case "VERSION_CONFLICT": return 409;
     case "VALIDATION_ERROR": case "TERM_MISMATCH": return 422;
     case "CATALOG_UNAVAILABLE": return 503;
     default: return 500;

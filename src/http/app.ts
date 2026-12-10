@@ -1,8 +1,9 @@
 import type {
   AddScheduleItemRequest, CreateScheduleRequest, DeleteScheduleQuery, ListCoursesQuery,
-  ListSchedulesQuery, ListSectionsQuery, ListTermsQuery, TimetableApi,
+  ListSchedulesQuery, ListSectionsQuery, ListTermsQuery,
   UpdateScheduleItemRequest, UpdateScheduleRequest, AuthStatus,
 } from "../models/index.js";
+import type { SessionRecord, SessionStore } from "../db/session-store.js";
 import { createTimetableApi } from "../services/timetable.js";
 import { createMemoryStorage } from "../services/storage.js";
 import { errorStatus, fail, TimetableError } from "../services/errors.js";
@@ -10,15 +11,17 @@ import { catalogSchema, parse } from "../services/validation.js";
 import { WORKDAY_HOME } from "../services/workday.js";
 
 const SESSION_COOKIE = "timetable_session";
-const SESSION_SECONDS = 24 * 60 * 60;
+const SESSION_SECONDS = 30 * 24 * 60 * 60;
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
 
-interface Session { api: TimetableApi; expiresAt: number }
 export interface HttpAppOptions {
   catalog: unknown;
   /** Canonical external origin; never inferred from an untrusted Host header. */
   origin: string;
   now?: () => number;
+  sessionStore?: SessionStore;
+  sessionTtlSeconds?: number;
 }
 
 function json(value: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -61,23 +64,50 @@ async function body(request: Request): Promise<unknown> {
   catch { return fail("BAD_REQUEST", "请求体不是有效的 UTF-8 JSON。"); }
 }
 
-/** Fetch-compatible HTTP handler. Anonymous schedules are isolated in server memory. */
+/** Fetch-compatible HTTP handler with isolated anonymous schedules. */
 export function createHttpApp(options: HttpAppOptions): (request: Request) => Promise<Response> {
   const catalog = parse(catalogSchema, options.catalog, "CATALOG_UNAVAILABLE");
   const origin = new URL(options.origin).origin;
   const secure = origin.startsWith("https:");
   const now = options.now ?? Date.now;
   const publicApi = createTimetableApi({ catalog, storage: createMemoryStorage() });
-  const sessions = new Map<string, Session>();
+  const sessions = new Map<string, SessionRecord>();
+  const sessionStore: SessionStore = options.sessionStore ?? {
+    async get(token, nowMs) {
+      const session = sessions.get(token);
+      return session && session.expiresAt > nowMs ? session : undefined;
+    },
+    async create(token, expiresAt) {
+      const session = { api: createTimetableApi({ catalog, storage: createMemoryStorage() }), expiresAt };
+      sessions.set(token, session);
+      return session;
+    },
+    async pruneExpired(nowMs) {
+      for (const [token, session] of sessions) if (session.expiresAt <= nowMs) sessions.delete(token);
+    },
+  };
+  const sessionTtlSeconds = options.sessionTtlSeconds ?? SESSION_SECONDS;
+  if (!Number.isSafeInteger(sessionTtlSeconds) || sessionTtlSeconds <= 0) {
+    throw new RangeError("sessionTtlSeconds must be a positive integer");
+  }
+  let nextPruneAt = -Infinity;
+
+  async function pruneExpired(timestamp: number): Promise<void> {
+    if (!sessionStore.pruneExpired || timestamp < nextPruneAt) return;
+    nextPruneAt = timestamp + PRUNE_INTERVAL_MS;
+    try {
+      await sessionStore.pruneExpired(timestamp);
+    } catch {
+      // Session lookups enforce the cutoff independently of cleanup.
+    }
+  }
 
   return async request => {
     try {
       const url = new URL(request.url);
       const timestamp = now();
-      for (const [token, session] of sessions) if (session.expiresAt <= timestamp) sessions.delete(token);
       const cookie = request.headers.get("cookie")?.split(";").map(value => value.trim()).find(value => value.startsWith(`${SESSION_COOKIE}=`));
       const token = cookie?.slice(SESSION_COOKIE.length + 1);
-      const session = token ? sessions.get(token) : undefined;
       const method = request.method;
       const write = ["POST", "PATCH", "DELETE", "PUT"].includes(method);
       if (write && request.headers.get("origin") !== origin) fail("ORIGIN_NOT_ALLOWED", "写请求的 Origin 与本站不一致。");
@@ -99,16 +129,19 @@ export function createHttpApp(options: HttpAppOptions): (request: Request) => Pr
       if (path === "/api/v1/sessions") {
         if (method !== "POST") return json({ error: { code: "BAD_REQUEST", message: "方法不支持。", details: {} } }, 405, { Allow: "POST" });
         if (url.search) fail("BAD_REQUEST", "创建会话不接受查询参数。");
+        await pruneExpired(timestamp);
+        const session = token ? await sessionStore.get(token, timestamp) : undefined;
         if (session) return json({ data: { expiresAt: new Date(session.expiresAt).toISOString() } });
         const newToken = globalThis.crypto.randomUUID();
-        const expiresAt = timestamp + SESSION_SECONDS * 1000;
-        sessions.set(newToken, { api: createTimetableApi({ catalog, storage: createMemoryStorage() }), expiresAt });
-        return json({ data: { expiresAt: new Date(expiresAt).toISOString() } }, 201, {
-          "Set-Cookie": `${SESSION_COOKIE}=${newToken}; Path=/api/v1; HttpOnly; SameSite=Lax; Max-Age=${SESSION_SECONDS}${secure ? "; Secure" : ""}`,
+        const created = await sessionStore.create(newToken, timestamp + sessionTtlSeconds * 1000, timestamp);
+        return json({ data: { expiresAt: new Date(created.expiresAt).toISOString() } }, 201, {
+          "Set-Cookie": `${SESSION_COOKIE}=${newToken}; Path=/api/v1; HttpOnly; SameSite=Lax; Max-Age=${sessionTtlSeconds}${secure ? "; Secure" : ""}`,
         });
       }
 
       const schedulePath = /^\/api\/v1\/schedules(?:\/|$)/.test(path);
+      if (schedulePath) await pruneExpired(timestamp);
+      const session = schedulePath && token ? await sessionStore.get(token, timestamp) : undefined;
       if (schedulePath && !session) fail("SESSION_REQUIRED", "请先创建匿名会话。");
       const api = schedulePath ? session!.api : publicApi;
       const q = query(url);
@@ -162,8 +195,7 @@ export function createHttpApp(options: HttpAppOptions): (request: Request) => Pr
       return json({ error: { code: "BAD_REQUEST", message: allowed ? "方法不支持。" : "接口不存在。", details: {} } }, allowed ? 405 : 404, allowed ? { Allow: allowed } : {});
     } catch (error) {
       if (error instanceof TimetableError) {
-        // Browser-only storage failures are never emitted as HTTP error codes.
-        const code = error.code.startsWith("STORAGE_") ? "INTERNAL_ERROR" : error.code;
+        const code = !options.sessionStore && error.code.startsWith("STORAGE_") ? "INTERNAL_ERROR" : error.code;
         return json({ error: { code, message: error.message, details: error.details } }, errorStatus(code));
       }
       return json({ error: { code: "INTERNAL_ERROR", message: "服务器处理请求失败。", details: {} } }, 500);

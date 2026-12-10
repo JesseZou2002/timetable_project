@@ -119,10 +119,11 @@ console.log(updated, link.url); // 将 url 绑定到 Open in Workday 链接
 
 - `POST /api/v1/sessions`：不要求请求体；新建时返回 201，已有有效会话时返回 200。
 - 响应为 `{ data: { expiresAt: "UTC 时间戳" } }`。不在 JSON 中暴露会话令牌。
-- 新会话设置 `timetable_session` Cookie：HttpOnly、SameSite=Lax、Path=/api/v1、Max-Age=86400；HTTPS 来源增加 Secure。
-- 会话自创建起固定有效 24 小时，不自动续期。过期或服务器重启后，需要重新创建。
+- 新会话设置 `timetable_session` Cookie，属性为 `HttpOnly`、`SameSite=Lax`、`Path=/api/v1` 和 `Max-Age=2592000`。HTTPS 来源增加 `Secure`。
+- 会话自创建起固定有效 30 天，到期后需要创建新会话。
 - 所有 HTTP 课表操作都要求有效会话，否则返回 401；其他会话的课表 ID 返回 404。
-- **HTTP 会话及课表目前仅保存在服务器内存中，过期或重启即丢失。** 适合本地开发，尚未实现数据库存储、账户登录或跨设备同步。
+- 设置 `DATABASE_URL` 后，匿名会话、课表和课表项分别保存在 PostgreSQL 的 `anonymous_sessions`、`schedules` 和 `schedule_items` 表中。服务器重启后，原 Cookie 在有效期内仍可访问课表。数据库仅保存令牌的 SHA-256 哈希，清理过期会话时会一并删除其课表。
+- 未设置 `DATABASE_URL` 时，会话和课表保存在服务器内存中，重启后丢失。
 
 ## 浏览器本地 service
 
@@ -138,7 +139,7 @@ const { data: schedule } = await api.createSchedule({ name: "Plan A", termId: "t
 await api.addScheduleItem(schedule.id, { sectionId: "sec_demo_101", expectedVersion: 1 });
 ```
 
-此方式保存到 `ubc-timetable:v1`，刷新后保留；与 HTTP 内存课表相互独立，不会自动同步。本地 service 抛出的 `TimetableError` 提供 `code`、`message`、`details`。
+此方式保存到 `ubc-timetable:v1`，刷新后保留。浏览器本地课表和 HTTP 课表分别保存。本地 service 抛出的 `TimetableError` 提供 `code`、`message`、`details`。
 
 localStorage 不支持跨标签页原子写入；本版限定单标签页编辑。前端应监听 `storage` 事件，在该 key 变化后重新读取并使旧编辑视图失效。服务每次操作也会重新读取存储，检查 `expectedVersion`；此检查无法替代跨标签页事务。
 

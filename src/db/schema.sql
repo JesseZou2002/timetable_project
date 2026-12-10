@@ -65,3 +65,35 @@ CREATE TABLE IF NOT EXISTS catalog_imports (
   imported_sections INTEGER NOT NULL,
   imported_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS anonymous_sessions (
+  token_hash TEXT PRIMARY KEY,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS anonymous_sessions_expires_at_idx ON anonymous_sessions (expires_at);
+
+CREATE TABLE IF NOT EXISTS schedules (
+  id TEXT PRIMARY KEY,
+  session_token_hash TEXT NOT NULL REFERENCES anonymous_sessions (token_hash) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  term_id TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS schedules_session_term_idx ON schedules (session_token_hash, term_id);
+
+CREATE TABLE IF NOT EXISTS schedule_items (
+  id TEXT PRIMARY KEY,
+  schedule_id TEXT NOT NULL REFERENCES schedules (id) ON DELETE CASCADE,
+  section_id TEXT NOT NULL,
+  color TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  position INTEGER NOT NULL,
+  UNIQUE (schedule_id, section_id)
+);
+
+CREATE INDEX IF NOT EXISTS schedule_items_schedule_position_idx ON schedule_items (schedule_id, position);
